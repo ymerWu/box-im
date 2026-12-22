@@ -1,9 +1,24 @@
+import { ref } from 'vue';
 import type { Router } from 'vue-router';
 import { startAiPrivateChat } from '@/api/ai';
 import { getDB } from '@/db';
 import { useChatStore } from '@/stores/chat';
 import { useFriendStore } from '@/stores/friend';
 import { CONVERSATION_TYPE } from '@/utils/enums';
+
+const aiBotUserIds = ref<Set<number>>(new Set());
+
+export const registerAiBotUserIds = (ids: number[]) => {
+  const next = new Set(aiBotUserIds.value);
+  ids.forEach((id) => {
+    if (id) next.add(id);
+  });
+  aiBotUserIds.value = next;
+};
+
+export const isKnownAiBotUserId = (userId?: number): boolean => {
+  return !!(userId && aiBotUserIds.value.has(userId));
+};
 
 export type ThinkingEffortValue = '' | 'off' | 'low' | 'medium' | 'high';
 

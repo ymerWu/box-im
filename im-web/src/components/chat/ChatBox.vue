@@ -192,7 +192,13 @@ import { Cpu, Loading, MoreFilled, Promotion, RefreshRight, Setting, Warning } f
 import ChatAiDrawer from '@/components/chat/ChatAiDrawer.vue';
 import { listAiBots, resetAiPrivateContext, updateAiProvider } from '@/api/ai';
 import type { AiBotVO } from '@/api/ai/types';
-import { formatContextWindow, formatThinkingEffort, THINKING_EFFORT_OPTIONS, type ThinkingEffortValue } from '@/utils/aiChat';
+import {
+  formatContextWindow,
+  formatThinkingEffort,
+  registerAiBotUserIds,
+  THINKING_EFFORT_OPTIONS,
+  type ThinkingEffortValue
+} from '@/utils/aiChat';
 import ChatMessageItem from '@/components/chat/ChatMessageItem.vue';
 import ChatInput, { type ChatInputSubmitItem } from '@/components/chat/ChatInput.vue';
 import ChatEmotion from '@/components/chat/ChatEmotion.vue';
@@ -795,6 +801,7 @@ const quickParamForm = reactive({
 const loadPrivateAiBotInfo = async (targetUserId: number) => {
   try {
     const bots = await listAiBots();
+    registerAiBotUserIds(bots.map((b) => b.userId));
     activeAiBot.value = bots.find((b) => b.userId === targetUserId) || null;
   } catch {
     activeAiBot.value = null;

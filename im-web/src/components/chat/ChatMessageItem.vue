@@ -15,7 +15,12 @@
         </div>
         <div class="bottom" :class="{ fullscreen: configStore.fullScreen }" @contextmenu.prevent="showMessageMenu">
           <div ref="chatMsgBoxRef" class="message-content-wrapper">
-            <div v-if="isTextMessage" class="message-text" v-html="htmlText" @click="onClickTextMessage" />
+            <div
+              v-if="isTextMessage"
+              class="message-text"
+              :class="{ 'is-markdown': isAiMarkdown }"
+              v-html="htmlText"
+              @click="onClickTextMessage" />
             <div v-else-if="message.type == MESSAGE_TYPE.IMAGE" class="message-image" @click="showFullImage">
               <div class="image-container" :style="imageStyle">
                 <img class="send-image" :src="contentData.thumbUrl" loading="lazy" />
@@ -72,6 +77,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import { ElMessage } from 'element-plus';
 import { WarningFilled, ZoomIn } from '@element-plus/icons-vue';
 import HeadImage from '@/components/common/HeadImage.vue';
 import RightMenu, { type RightMenuItem } from '@/components/common/RightMenu.vue';
@@ -88,6 +94,8 @@ import * as msgType from '@/utils/messageType';
 import { transform } from '@/utils/emotion';
 import { html2Escape } from '@/utils/str';
 import { replaceURLWithHTMLLinks } from '@/utils/url';
+import { isKnownAiBotUserId } from '@/utils/aiChat';
+import { renderAiMarkdown, shouldRenderAiMarkdown } from '@/utils/markdown';
 import eventBus from '@/utils/eventBus';
 
 const props = defineProps({
@@ -177,7 +185,14 @@ const parsedTipContent = computed(() => {
   return result;
 });
 
+const isAiMarkdown = computed(() =>
+  shouldRenderAiMarkdown(props.message.content, props.mine, isKnownAiBotUserId(props.message.sendId))
+);
+
 const htmlText = computed(() => {
+  if (isAiMarkdown.value) {
+    return renderAiMarkdown(props.message.content || '', props.message.atUserIds);
+  }
   const color = props.mine ? 'white' : '';
   let text = html2Escape(props.message.content);
   text = replaceURLWithHTMLLinks(text, color);
@@ -251,6 +266,33 @@ const onClickTipMessage = (event: MouseEvent) => {
 
 const onClickTextMessage = (event: MouseEvent) => {
   const target = event.target as HTMLElement;
+  const copyEl = target.closest('.md-code-copy');
+  if (copyEl) {
+    event.stopPropagation();
+    const encoded = copyEl.getAttribute('data-code') || '';
+    const code = decodeURIComponent(encoded);
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard
+        .writeText(code)
+        .then(() => ElMessage.success('代码已复制到剪贴板'))
+        .catch(() => ElMessage.error('复制失败'));
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        ElMessage.success('代码已复制到剪贴板');
+      } catch {
+        ElMessage.error('复制失败');
+      }
+      document.body.removeChild(ta);
+    }
+    return;
+  }
   const usernameEl = target.closest('.at-user-name');
   if (usernameEl) {
     const userId = usernameEl.getAttribute('data-user-id');
@@ -472,6 +514,220 @@ defineExpose({ stopPlayAudio });
 
             &:hover {
               opacity: 1;
+            }
+          }
+
+          &.is-markdown {
+            white-space: normal;
+            padding: 10px 14px;
+            line-height: 1.65;
+            min-width: 180px;
+            max-width: min(760px, 100%);
+
+            :deep(.ai-tool-box) {
+              background: #f3f6fc;
+              border: 1px solid #e2e8f5;
+              border-radius: 8px;
+              padding: 7px 10px;
+              margin-bottom: 10px;
+              font-size: 12px;
+              line-height: 1.55;
+              color: #4b5563;
+            }
+
+            :deep(.ai-tool-title) {
+              font-weight: 600;
+              color: #2563eb;
+              margin-bottom: 2px;
+            }
+
+            :deep(.ai-tool-line) {
+              color: #4b5563;
+            }
+
+            :deep(.ai-md-body) {
+              font-size: 14px;
+              color: #1f2937;
+            }
+
+            :deep(.md-p) {
+              margin: 0 0 8px;
+
+              &:last-child {
+                margin-bottom: 0;
+              }
+            }
+
+            :deep(.md-h) {
+              margin: 12px 0 6px;
+              font-weight: 700;
+              color: #111827;
+              line-height: 1.4;
+
+              &:first-child {
+                margin-top: 0;
+              }
+            }
+
+            :deep(.md-h1) {
+              font-size: 18px;
+              padding-bottom: 4px;
+              border-bottom: 1px solid #e5e7eb;
+            }
+
+            :deep(.md-h2) {
+              font-size: 16px;
+            }
+
+            :deep(.md-h3) {
+              font-size: 15px;
+            }
+
+            :deep(.md-h4),
+            :deep(.md-h5),
+            :deep(.md-h6) {
+              font-size: 14px;
+            }
+
+            :deep(.md-ul),
+            :deep(.md-ol) {
+              margin: 4px 0 10px;
+              padding-left: 20px;
+
+              &:last-child {
+                margin-bottom: 0;
+              }
+
+              li {
+                margin: 3px 0;
+              }
+
+              li.md-li-sub {
+                margin-left: 16px;
+                list-style-type: circle;
+              }
+            }
+
+            :deep(.md-quote) {
+              margin: 8px 0;
+              padding: 6px 12px;
+              border-left: 3px solid var(--im-color-primary);
+              background: #f8fafc;
+              color: #4b5563;
+              border-radius: 0 6px 6px 0;
+            }
+
+            :deep(.md-hr) {
+              border: none;
+              border-top: 1px solid #e5e7eb;
+              margin: 10px 0;
+            }
+
+            :deep(.md-table-wrap) {
+              overflow-x: auto;
+              margin: 8px 0 10px;
+              border-radius: 8px;
+              border: 1px solid #e5e7eb;
+            }
+
+            :deep(.md-table) {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 13px;
+              line-height: 1.5;
+
+              th,
+              td {
+                padding: 7px 11px;
+                border-bottom: 1px solid #e5e7eb;
+                border-right: 1px solid #eef0f4;
+                white-space: nowrap;
+
+                &:last-child {
+                  border-right: none;
+                }
+              }
+
+              thead th {
+                background: #f3f4f6;
+                font-weight: 600;
+                color: #111827;
+              }
+
+              tbody tr:nth-child(even) td {
+                background: #fafbfc;
+              }
+
+              tbody tr:last-child td {
+                border-bottom: none;
+              }
+            }
+
+            :deep(.md-inline-code) {
+              font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+              font-size: 12.5px;
+              background: #f1f5f9;
+              color: #c7254e;
+              padding: 1px 5px;
+              border-radius: 4px;
+            }
+
+            :deep(.md-code-block) {
+              margin: 8px 0 10px;
+              border-radius: 8px;
+              overflow: hidden;
+              border: 1px solid #1e293b;
+              background: #0f172a;
+              color: #e2e8f0;
+
+              .md-code-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding: 5px 12px;
+                background: #1e293b;
+                font-size: 12px;
+                color: #94a3b8;
+              }
+
+              .md-code-copy {
+                cursor: pointer;
+                color: #93c5fd;
+                user-select: none;
+
+                &:hover {
+                  color: #ffffff;
+                }
+              }
+
+              pre {
+                margin: 0;
+                padding: 10px 12px;
+                overflow-x: auto;
+                white-space: pre;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+                font-size: 12.5px;
+                line-height: 1.55;
+              }
+            }
+
+            :deep(.md-link) {
+              color: var(--im-color-primary);
+              text-decoration: underline;
+              word-break: break-all;
+            }
+
+            :deep(.ai-receipt-bar) {
+              margin-top: 10px;
+              padding-top: 7px;
+              border-top: 1px dashed #e5e7eb;
+              font-size: 11.5px;
+              line-height: 1.45;
+              color: #6b7280;
+
+              &.is-mock {
+                color: #b45309;
+              }
             }
           }
         }
