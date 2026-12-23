@@ -12,4 +12,8 @@ public class AiConfigUpdateDTO {
     private Double temperature;
     private Integer contextWindow;
     private Boolean autoJoinNewGroup;
+    private String defaultDriverType;
+    private String harnessBridgeUrl;
+    private String harnessBridgeToken;
+    private Boolean clearHarnessBridgeToken;
 }

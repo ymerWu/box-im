@@ -8,6 +8,9 @@ export interface AiConfigVO {
   temperature: number;
   contextWindow: number;
   autoJoinNewGroup: boolean;
+  defaultDriverType?: 'harness' | 'api';
+  harnessBridgeUrl?: string;
+  hasHarnessBridgeToken?: boolean;
 }
 
 export interface AiConfigUpdateDTO {
@@ -19,6 +22,24 @@ export interface AiConfigUpdateDTO {
   temperature?: number;
   contextWindow?: number;
   autoJoinNewGroup?: boolean;
+  defaultDriverType?: 'harness' | 'api';
+  harnessBridgeUrl?: string;
+  harnessBridgeToken?: string;
+  clearHarnessBridgeToken?: boolean;
+}
+
+export interface AiHarnessHealthVO {
+  ok: boolean;
+  service?: string;
+  bridgeUrl?: string;
+  nodeVersion?: string;
+  dshVersion?: string;
+  bwrapAvailable?: boolean;
+  activeRunCount?: number;
+  rssMb?: number;
+  workspaceRoot?: string;
+  sandboxPublicPrefix?: string;
+  error?: string;
 }
 
 export interface AiProviderVO {
@@ -32,6 +53,8 @@ export interface AiProviderVO {
   temperature: number;
   thinkingEffort: '' | 'off' | 'low' | 'medium' | 'high';
   contextWindow: number;
+  driverType?: 'harness' | 'api';
+  contextLimit?: number;
   enabled: boolean;
   ready: boolean;
   isDefault: boolean;
@@ -54,6 +77,8 @@ export interface AiProviderSaveDTO {
   temperature?: number;
   thinkingEffort?: '' | 'off' | 'low' | 'medium' | 'high';
   contextWindow?: number;
+  driverType?: 'harness' | 'api';
+  contextLimit?: number;
   enabled?: boolean;
   isDefault?: boolean;
 }
@@ -86,6 +111,8 @@ export interface AiBotVO {
   providerModel: string;
   providerThinkingEffort: '' | 'off' | 'low' | 'medium' | 'high';
   providerContextWindow: number;
+  providerDriverType?: 'harness' | 'api';
+  providerContextLimit?: number;
   providerReady: boolean;
   name: string;
   badge: string;
@@ -96,6 +123,84 @@ export interface AiBotVO {
   autoJoin: boolean;
   sortOrder: number;
   inGroup: boolean;
+}
+
+export interface AiGroupWorkspaceVO {
+  groupId: number;
+  harnessEnabled: boolean;
+  allowTerminal: boolean;
+  allowHtmlSandbox: boolean;
+  contextMaxTokens: number;
+  compactTriggerTokens: number;
+  compactTargetTokens: number;
+  currentTokens: number;
+  compactionCount: number;
+  lastCompactedTime?: string | null;
+  peerCallEnabled: boolean;
+  peerCallMaxHops: number;
+  peerCallMaxSeconds: number;
+  peerCallWhitelist?: string;
+  workspaceRules?: string;
+  updatedTime?: string | null;
+}
+
+export interface AiGroupWorkspaceDTO {
+  harnessEnabled?: boolean;
+  allowTerminal?: boolean;
+  allowHtmlSandbox?: boolean;
+  contextMaxTokens?: number;
+  compactTriggerTokens?: number;
+  compactTargetTokens?: number;
+  peerCallEnabled?: boolean;
+  peerCallMaxHops?: number;
+  peerCallMaxSeconds?: number;
+  peerCallWhitelist?: string;
+  workspaceRules?: string;
+}
+
+export interface AiWorkspaceFileVO {
+  path: string;
+  name: string;
+  size: number;
+  updatedTime: string;
+  previewUrl?: string;
+}
+
+export interface AiGroupWorkspaceDetailVO {
+  workspace: AiGroupWorkspaceVO;
+  workspaceFiles: AiWorkspaceFileVO[];
+  sandboxFiles: AiWorkspaceFileVO[];
+}
+
+export interface AiSharedContextEntryVO {
+  id: number;
+  groupId: number;
+  entryType: 'message' | 'file' | 'compaction_summary' | 'tool' | string;
+  speakerType: 'human' | 'ai' | 'system' | string;
+  speakerName: string;
+  botCode?: string;
+  content: string;
+  tokenCount: number;
+  compacted: boolean;
+  compactionBatchId?: number | null;
+  sourceMsgId?: number | null;
+  createdTime?: string | null;
+}
+
+export interface AiSharedContextPanelVO {
+  workspace: AiGroupWorkspaceVO;
+  activeCount: number;
+  archivedCount: number;
+  entries: AiSharedContextEntryVO[];
+}
+
+export interface AiCompactionResultVO {
+  compacted: boolean;
+  tokensBefore: number;
+  tokensAfter: number;
+  archivedEntries: number;
+  summaryPreview?: string;
+  message: string;
 }
 
 export interface AiBotUpdateDTO {

@@ -40,6 +40,44 @@ export const formatContextWindow = (ctx?: number | null): string => {
   return n <= 0 ? '单轮(0条)' : `${n}条`;
 };
 
+export type AiDriverType = 'harness' | 'api';
+
+export const DRIVER_TYPE_OPTIONS: Array<{ value: AiDriverType; label: string; short: string }> = [
+  { value: 'harness', label: 'DeepSeek Harness 工作区驱动（终端/文件/HTML沙盒/长上下文）', short: 'Harness 驱动' },
+  { value: 'api', label: '轻量直连 API 驱动（纯对话 + 天气/搜索/网页抓取）', short: '轻量 API' }
+];
+
+export const CONTEXT_LIMIT_PRESETS: Array<{ value: number; label: string }> = [
+  { value: 1000000, label: '100w (1,000,000 · DeepSeek 1M 推荐)' },
+  { value: 200000, label: '20w (200,000 · Claude / GPT 高窗)' },
+  { value: 128000, label: '12.8w (128,000 · 常见通用模型)' },
+  { value: 64000, label: '6.4w (64,000 · 标准窗口)' },
+  { value: 32000, label: '3.2w (32,000 · 紧凑窗口)' }
+];
+
+export const formatDriverType = (driver?: string | null): string => {
+  return driver === 'api' ? '轻量 API' : 'Harness 驱动';
+};
+
+export const formatTokenCount = (tokens?: number | null): string => {
+  const n = Math.max(0, Number(tokens || 0));
+  if (n >= 10000) {
+    const w = n / 10000;
+    return Number.isInteger(w) ? `${w}w` : `${w.toFixed(1)}w`;
+  }
+  if (n >= 1000) {
+    return `${(n / 1000).toFixed(1)}k`;
+  }
+  return `${n}`;
+};
+
+export const formatBytes = (bytes?: number | null): string => {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+};
+
 /**
  * 一键建立与指定 AI 机器人的 1 对 1 私聊并跳转打开会话窗口
  */

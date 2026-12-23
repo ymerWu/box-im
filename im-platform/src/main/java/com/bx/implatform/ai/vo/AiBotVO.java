@@ -14,6 +14,8 @@ public class AiBotVO {
     private String providerModel;
     private String providerThinkingEffort;
     private Integer providerContextWindow;
+    private String providerDriverType;
+    private Integer providerContextLimit;
     private Boolean providerReady;
     private String name;
     private String badge;

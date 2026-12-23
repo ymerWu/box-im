@@ -1,5 +1,83 @@
 <template>
   <div class="ai-settings" v-loading="loading">
+    <!-- 0. AI 运行驱动配置（DeepSeek Harness 工作区引擎） -->
+    <div class="form-section driver-section">
+      <div class="section-head">
+        <div>
+          <h4 class="section-title">
+            <el-icon><Monitor /></el-icon>
+            <span>AI 运行驱动配置（DeepSeek Harness 沙盒工作区引擎）</span>
+          </h4>
+          <div class="section-sub">
+            所有 AI 均通过驱动运行，可在下方全局配置或按服务商独立切换「DeepSeek Harness 工作区驱动」与「轻量直连 API 驱动」。
+          </div>
+        </div>
+        <div class="driver-head-actions">
+          <el-button size="small" plain :loading="checkingHarness" @click="onCheckHarnessHealth(true)">检测驱动状态</el-button>
+          <el-button size="small" type="primary" :loading="savingDriver" @click="onSaveDriverConfig">保存驱动配置</el-button>
+        </div>
+      </div>
+
+      <div v-if="harnessHealth" class="harness-health-bar" :class="harnessHealth.ok ? 'ok' : 'fail'">
+        <div class="health-main">
+          <strong>{{ harnessHealth.ok ? '✅ Harness 驱动引擎在线' : '❌ Harness 驱动引擎离线' }}</strong>
+          <template v-if="harnessHealth.ok">
+            <el-tag size="small" type="success" effect="plain">dsh {{ harnessHealth.dshVersion || '0.3.0' }}</el-tag>
+            <el-tag size="small" type="info" effect="plain">Node {{ harnessHealth.nodeVersion }}</el-tag>
+            <el-tag size="small" :type="harnessHealth.bwrapAvailable ? 'success' : 'warning'" effect="plain">
+              {{ harnessHealth.bwrapAvailable ? 'bwrap 内核沙盒已启用' : 'bwrap 未就绪' }}
+            </el-tag>
+            <el-tag size="small" type="info" effect="plain">内存 {{ harnessHealth.rssMb ?? 0 }} MB</el-tag>
+            <el-tag v-if="harnessHealth.activeRunCount" size="small" type="warning" effect="plain">
+              运行中任务 {{ harnessHealth.activeRunCount }}
+            </el-tag>
+          </template>
+          <span v-else class="health-err">{{ harnessHealth.error || '请检查 boxim-dsh-bridge 服务状态与地址' }}</span>
+        </div>
+        <div v-if="harnessHealth.ok" class="health-sub">
+          工作区根目录：<code>{{ harnessHealth.workspaceRoot }}</code> · HTML 沙盒预览前缀：<code>{{ harnessHealth.sandboxPublicPrefix }}</code>
+        </div>
+      </div>
+
+      <div class="driver-form-grid">
+        <div class="driver-field">
+          <label class="driver-label">全局默认驱动</label>
+          <el-radio-group v-model="globalForm.defaultDriverType" size="small">
+            <el-radio-button value="harness">DeepSeek Harness 工作区驱动（推荐）</el-radio-button>
+            <el-radio-button value="api">轻量直连 API 驱动</el-radio-button>
+          </el-radio-group>
+        </div>
+        <div class="driver-field">
+          <label class="driver-label">Harness Bridge 服务地址</label>
+          <el-input
+            v-model="globalForm.harnessBridgeUrl"
+            size="small"
+            placeholder="默认 http://127.0.0.1:8899" />
+        </div>
+        <div class="driver-field">
+          <label class="driver-label">
+            Bridge 通信密钥（可选，本机部署已自动读取受保护 env）
+          </label>
+          <div class="token-row">
+            <el-input
+              v-model="globalForm.harnessBridgeToken"
+              size="small"
+              type="password"
+              show-password
+              :placeholder="globalForm.hasHarnessBridgeToken ? '已在数据库覆盖密钥，留空保持不变' : '留空自动使用本机 bridge.env 密钥'" />
+            <el-button
+              v-if="globalForm.hasHarnessBridgeToken"
+              size="small"
+              type="danger"
+              plain
+              @click="onClearBridgeToken">
+              恢复本机默认
+            </el-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 1. 独立大模型服务商（每家一个独立直连对话 AI） -->
     <div class="form-section">
       <div class="section-head">
@@ -35,8 +113,20 @@
           <div class="provider-meta">
             <div><span class="meta-k">模型：</span><code>{{ p.model }}</code></div>
             <div class="meta-inline">
+              <span>
+                <span class="meta-k">驱动：</span>
+                <el-tag size="small" :type="p.driverType === 'api' ? 'info' : 'primary'" effect="light">
+                  {{ formatDriverType(p.driverType) }}
+                </el-tag>
+              </span>
+              <span>
+                <span class="meta-k">窗口上限：</span>
+                <el-tag size="small" effect="plain" type="success">{{ formatTokenCount(p.contextLimit ?? 1000000) }}</el-tag>
+              </span>
+            </div>
+            <div class="meta-inline">
               <span><span class="meta-k">思考强度：</span><el-tag size="small" effect="plain" type="info">{{ formatThinkingEffort(p.thinkingEffort) }}</el-tag></span>
-              <span><span class="meta-k">上下文：</span><el-tag size="small" effect="plain" type="info">{{ formatContextWindow(p.contextWindow) }}</el-tag></span>
+              <span><span class="meta-k">私聊条数：</span><el-tag size="small" effect="plain" type="info">{{ formatContextWindow(p.contextWindow) }}</el-tag></span>
             </div>
             <div class="ellipsis" :title="p.baseUrl"><span class="meta-k">接口：</span>{{ p.baseUrl }}</div>
             <div>
@@ -190,6 +280,39 @@
         <el-form-item label="模型名称">
           <el-input v-model="providerForm.model" placeholder="例如 deepseek-chat / qwen-plus / gemini-4-neon" />
         </el-form-item>
+        <el-form-item label="运行驱动">
+          <el-select v-model="providerForm.driverType" style="width: 100%">
+            <el-option v-for="opt in DRIVER_TYPE_OPTIONS" :key="opt.value" :value="opt.value" :label="opt.label" />
+          </el-select>
+          <div class="form-tip-block">
+            选择 <code>Harness 驱动</code> 后，该 AI 在群聊中将使用独立沙盒工作区、文件读写、安全终端与 HTML 预览沙盒；也可随时降级为轻量直连 API。
+          </div>
+        </el-form-item>
+        <el-form-item label="上下文 Token 上限">
+          <div class="ctx-limit-row">
+            <el-input-number
+              v-model="providerForm.contextLimit"
+              :min="4000"
+              :max="2000000"
+              :step="10000"
+              controls-position="right"
+              style="width: 190px" />
+            <div class="ctx-preset-btns">
+              <el-button
+                v-for="preset in CONTEXT_LIMIT_PRESETS"
+                :key="preset.value"
+                size="small"
+                :type="providerForm.contextLimit === preset.value ? 'primary' : 'default'"
+                plain
+                @click="providerForm.contextLimit = preset.value">
+                {{ formatTokenCount(preset.value) }}
+              </el-button>
+            </div>
+          </div>
+          <div class="form-tip-block">
+            群公共上下文默认按 100w / 80w→40w 维护；若此模型本身窗口较小（如 12.8w / 20w），系统会自动按此上限投影摘要+热上下文，绝不爆窗。
+          </div>
+        </el-form-item>
         <el-form-item label="思考强度">
           <el-select v-model="providerForm.thinkingEffort" style="width: 100%">
             <el-option v-for="opt in THINKING_EFFORT_OPTIONS" :key="opt.value" :value="opt.value" :label="opt.label" />
@@ -308,13 +431,14 @@
 import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Collection, Cpu, MagicStick } from '@element-plus/icons-vue';
+import { Collection, Cpu, MagicStick, Monitor } from '@element-plus/icons-vue';
 import {
   addAiKnowledge,
   createAiProvider,
   deleteAiKnowledge,
   deleteAiProvider,
   getAiConfig,
+  getAiHarnessHealth,
   listAiBots,
   listAiKnowledge,
   listAiProviders,
@@ -323,12 +447,17 @@ import {
   updateAiConfig,
   updateAiProvider
 } from '@/api/ai';
-import type { AiBotVO, AiConfigTestVO, AiKnowledgeVO, AiProviderVO } from '@/api/ai/types';
+import type { AiBotVO, AiConfigTestVO, AiHarnessHealthVO, AiKnowledgeVO, AiProviderVO } from '@/api/ai/types';
 import {
+  CONTEXT_LIMIT_PRESETS,
+  DRIVER_TYPE_OPTIONS,
   formatContextWindow,
+  formatDriverType,
   formatThinkingEffort,
+  formatTokenCount,
   openAiPrivateChat,
   THINKING_EFFORT_OPTIONS,
+  type AiDriverType,
   type ThinkingEffortValue
 } from '@/utils/aiChat';
 
@@ -337,6 +466,9 @@ const loading = ref(false);
 const providers = ref<AiProviderVO[]>([]);
 const bots = ref<AiBotVO[]>([]);
 const knowledgeList = ref<AiKnowledgeVO[]>([]);
+const harnessHealth = ref<AiHarnessHealthVO | null>(null);
+const checkingHarness = ref(false);
+const savingDriver = ref(false);
 
 const togglingProviderId = ref<number | null>(null);
 const testingProviderId = ref<number | null>(null);
@@ -345,7 +477,11 @@ const startingChatBotId = ref<number | null>(null);
 const globalForm = reactive({
   mode: 'llm' as 'mock' | 'llm',
   contextWindow: 20,
-  autoJoinNewGroup: true
+  autoJoinNewGroup: true,
+  defaultDriverType: 'harness' as AiDriverType,
+  harnessBridgeUrl: 'http://127.0.0.1:8899',
+  harnessBridgeToken: '',
+  hasHarnessBridgeToken: false
 });
 
 const roleBots = computed(() => bots.value.filter((b) => b.botType !== 'provider'));
@@ -367,6 +503,8 @@ const providerForm = reactive({
   temperature: 0.4,
   thinkingEffort: '' as ThinkingEffortValue,
   contextWindow: 20,
+  driverType: 'harness' as AiDriverType,
+  contextLimit: 1000000,
   enabled: true,
   isDefault: false
 });
@@ -405,15 +543,63 @@ const refreshAll = async () => {
   globalForm.mode = cfg.mode;
   globalForm.contextWindow = cfg.contextWindow ?? 20;
   globalForm.autoJoinNewGroup = cfg.autoJoinNewGroup;
+  globalForm.defaultDriverType = (cfg.defaultDriverType || 'harness') as AiDriverType;
+  globalForm.harnessBridgeUrl = cfg.harnessBridgeUrl || 'http://127.0.0.1:8899';
+  globalForm.hasHarnessBridgeToken = Boolean(cfg.hasHarnessBridgeToken);
+  globalForm.harnessBridgeToken = '';
   providers.value = provs;
   bots.value = botList;
   knowledgeList.value = kbs;
+};
+
+const onCheckHarnessHealth = async (notify = false) => {
+  checkingHarness.value = true;
+  try {
+    const res = await getAiHarnessHealth();
+    harnessHealth.value = res;
+    if (notify) {
+      if (res.ok) {
+        ElMessage.success(`DeepSeek Harness 驱动在线（dsh ${res.dshVersion || ''} · bwrap=${res.bwrapAvailable ? '可用' : '不可用'}）`);
+      } else {
+        ElMessage.error(`Harness 驱动未连通：${res.error || '请检查服务'}`);
+      }
+    }
+  } catch (e: unknown) {
+    harnessHealth.value = { ok: false, error: e instanceof Error ? e.message : '请求失败' };
+  } finally {
+    checkingHarness.value = false;
+  }
+};
+
+const onSaveDriverConfig = async () => {
+  savingDriver.value = true;
+  try {
+    await updateAiConfig({
+      defaultDriverType: globalForm.defaultDriverType,
+      harnessBridgeUrl: globalForm.harnessBridgeUrl.trim() || 'http://127.0.0.1:8899',
+      harnessBridgeToken: globalForm.harnessBridgeToken.trim() || undefined
+    });
+    await refreshAll();
+    await onCheckHarnessHealth(false);
+    ElMessage.success('AI 运行驱动配置已保存并立即生效');
+  } finally {
+    savingDriver.value = false;
+  }
+};
+
+const onClearBridgeToken = async () => {
+  await ElMessageBox.confirm('确认清除自定义 Bridge Token 并恢复自动读取本机 bridge.env 吗？', '提示', { type: 'warning' });
+  await updateAiConfig({ clearHarnessBridgeToken: true });
+  await refreshAll();
+  await onCheckHarnessHealth(false);
+  ElMessage.success('已恢复自动读取本机 Bridge Token');
 };
 
 const init = async () => {
   loading.value = true;
   try {
     await refreshAll();
+    void onCheckHarnessHealth(false);
   } finally {
     loading.value = false;
   }
@@ -431,6 +617,8 @@ const openNewProvider = () => {
   providerForm.temperature = 0.4;
   providerForm.thinkingEffort = '';
   providerForm.contextWindow = globalForm.contextWindow ?? 20;
+  providerForm.driverType = globalForm.defaultDriverType || 'harness';
+  providerForm.contextLimit = 200000;
   providerForm.enabled = true;
   providerForm.isDefault = false;
   providerDialogVisible.value = true;
@@ -448,6 +636,8 @@ const openEditProvider = (p: AiProviderVO) => {
   providerForm.temperature = p.temperature ?? 0.4;
   providerForm.thinkingEffort = (p.thinkingEffort || '') as ThinkingEffortValue;
   providerForm.contextWindow = p.contextWindow ?? 20;
+  providerForm.driverType = (p.driverType || 'harness') as AiDriverType;
+  providerForm.contextLimit = p.contextLimit ?? 1000000;
   providerForm.enabled = p.enabled;
   providerForm.isDefault = p.isDefault;
   providerDialogVisible.value = true;
@@ -511,6 +701,8 @@ const onSaveProvider = async () => {
       temperature: providerForm.temperature,
       thinkingEffort: providerForm.thinkingEffort,
       contextWindow: providerForm.contextWindow,
+      driverType: providerForm.driverType,
+      contextLimit: providerForm.contextLimit,
       enabled: providerForm.enabled,
       isDefault: providerForm.isDefault
     };
@@ -931,6 +1123,99 @@ defineExpose({ init });
     align-items: center;
     justify-content: space-between;
     width: 100%;
+  }
+
+  .driver-section {
+    border-color: #dbeafe;
+    background: linear-gradient(180deg, #f8fbff 0%, #ffffff 100%);
+  }
+
+  .driver-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .harness-health-bar {
+    padding: 9px 12px;
+    border-radius: 8px;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+
+    &.ok {
+      background: #ecfdf5;
+      border: 1px solid #a7f3d0;
+      color: #065f46;
+    }
+
+    &.fail {
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      color: #991b1b;
+    }
+
+    .health-main {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .health-err {
+      font-size: 12px;
+    }
+
+    .health-sub {
+      margin-top: 5px;
+      font-size: 11.5px;
+      color: #047857;
+
+      code {
+        background: rgba(255, 255, 255, 0.7);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+    }
+  }
+
+  .driver-form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+  }
+
+  .driver-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .driver-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+  }
+
+  .token-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .ctx-limit-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .ctx-preset-btns {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
   }
 }
 </style>

@@ -16,6 +16,8 @@ public class AiProviderVO {
     private Double temperature;
     private String thinkingEffort;
     private Integer contextWindow;
+    private String driverType;
+    private Integer contextLimit;
     private Boolean enabled;
     private Boolean ready;
     private Boolean isDefault;

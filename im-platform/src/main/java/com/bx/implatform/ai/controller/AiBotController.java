@@ -1,9 +1,14 @@
 package com.bx.implatform.ai.controller;
 
+import com.alibaba.fastjson.JSONObject;
 import com.bx.implatform.ai.dto.*;
+import com.bx.implatform.ai.entity.AiGroupWorkspace;
 import com.bx.implatform.ai.entity.AiKnowledge;
 import com.bx.implatform.ai.entity.AiTask;
+import com.bx.implatform.ai.service.AiGroupOrchestrator;
+import com.bx.implatform.ai.service.AiHarnessBridgeClient;
 import com.bx.implatform.ai.service.AiLlmClient;
+import com.bx.implatform.ai.service.AiSharedContextService;
 import com.bx.implatform.ai.service.AiWorkspaceService;
 import com.bx.implatform.ai.vo.AiBotVO;
 import com.bx.implatform.ai.vo.AiConfigTestVO;
@@ -20,7 +25,9 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Tag(name = "AI 群聊助手")
 @RestController
@@ -30,6 +37,9 @@ public class AiBotController {
 
     private final AiWorkspaceService workspaceService;
     private final AiLlmClient llmClient;
+    private final AiHarnessBridgeClient harnessBridgeClient;
+    private final AiSharedContextService sharedContextService;
+    private final AiGroupOrchestrator groupOrchestrator;
 
     // ==================== 全局通用参数 ====================
 
@@ -49,6 +59,84 @@ public class AiBotController {
     @Operation(summary = "测试默认大模型连通性")
     public Result<AiConfigTestVO> testConfig(@RequestBody(required = false) AiConfigUpdateDTO dto) {
         return ResultUtils.success(llmClient.testConnection(dto));
+    }
+
+    @GetMapping("/harness/health")
+    @Operation(summary = "检测 DeepSeek Harness 驱动服务健康状态")
+    public Result<JSONObject> checkHarnessHealth() {
+        return ResultUtils.success(harnessBridgeClient.checkHealth());
+    }
+
+    // ==================== 群工作区、HTML 沙盒与公共上下文（80w->40w） ====================
+
+    @GetMapping("/group/{groupId}/workspace")
+    @Operation(summary = "获取群工作区配置、公共上下文水位及沙盒 HTML 产物列表")
+    public Result<Map<String, Object>> getGroupWorkspace(@PathVariable Long groupId) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        AiGroupWorkspace ws = sharedContextService.getOrCreateWorkspace(groupId);
+        JSONObject files = harnessBridgeClient.listWorkspaceFiles(groupId);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("workspace", ws);
+        data.put("workspaceFiles", files.getJSONArray("workspaceFiles"));
+        data.put("sandboxFiles", files.getJSONArray("sandboxFiles"));
+        return ResultUtils.success(data);
+    }
+
+    @PutMapping("/group/{groupId}/workspace")
+    @Operation(summary = "更新群工作区驱动、80w->40w 压缩阈值、沙盒权限与多 AI 防循环规则")
+    public Result<AiGroupWorkspace> updateGroupWorkspace(
+        @PathVariable Long groupId,
+        @RequestBody AiGroupWorkspaceDTO dto
+    ) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        return ResultUtils.success(sharedContextService.updateWorkspace(groupId, dto));
+    }
+
+    @GetMapping("/group/{groupId}/shared-context")
+    @Operation(summary = "透明查看本群公共上下文（所有人类与AI共享）")
+    public Result<Map<String, Object>> getGroupSharedContext(
+        @PathVariable Long groupId,
+        @RequestParam(required = false, defaultValue = "false") boolean includeArchived,
+        @RequestParam(required = false, defaultValue = "80") int limit
+    ) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        return ResultUtils.success(sharedContextService.getSharedContextPanelData(groupId, includeArchived, limit));
+    }
+
+    @PostMapping("/group/{groupId}/shared-context/compact")
+    @Operation(summary = "手动触发本群公共上下文压缩")
+    public Result<AiSharedContextService.CompactionResult> compactGroupSharedContext(@PathVariable Long groupId) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        AiSharedContextService.CompactionResult res = sharedContextService.compactIfNeeded(groupId, true);
+        if (res.isCompacted()) {
+            workspaceService.sendGroupSystemTip(groupId, session.getUserId(),
+                "🗜️ " + session.getNickName() + " 手动压缩了本群公共上下文：" + res.getMessage());
+        }
+        return ResultUtils.success(res);
+    }
+
+    @PostMapping("/group/{groupId}/shared-context/reset")
+    @Operation(summary = "重置本群公共上下文与 Harness 会话")
+    public Result<Void> resetGroupSharedContext(@PathVariable Long groupId) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        sharedContextService.resetSharedContext(groupId);
+        workspaceService.sendGroupSystemTip(groupId, session.getUserId(),
+            "🧹 " + session.getNickName() + " 已清空重置本群公共上下文");
+        return ResultUtils.success();
+    }
+
+    @PostMapping("/group/{groupId}/stop")
+    @Operation(summary = "人工中止当前群正在进行的 AI 协作与 Harness 任务")
+    public Result<Void> stopGroupAiRun(@PathVariable Long groupId) {
+        UserSession session = SessionContext.getSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+        groupOrchestrator.requestAbortGroup(groupId, session.getUserId(), session.getNickName());
+        return ResultUtils.success();
     }
 
     // ==================== 独立大模型服务商管理 ====================

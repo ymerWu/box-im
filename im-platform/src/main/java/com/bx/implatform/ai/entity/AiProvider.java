@@ -36,6 +36,16 @@ public class AiProvider {
      */
     private Integer contextWindow;
 
+    /**
+     * 运行驱动模式：harness（DeepSeek Harness 工作区驱动）| api（轻量直连 API）
+     */
+    private String driverType;
+
+    /**
+     * 该模型支持的最大上下文 Token 上限（如 DeepSeek 1000000）
+     */
+    private Integer contextLimit;
+
     private Boolean enabled;
 
     private Boolean isDefault;

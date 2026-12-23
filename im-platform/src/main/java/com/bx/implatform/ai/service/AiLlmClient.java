@@ -8,6 +8,7 @@ import com.bx.implatform.ai.dto.AiConfigUpdateDTO;
 import com.bx.implatform.ai.dto.AiProviderSaveDTO;
 import com.bx.implatform.ai.entity.AiBot;
 import com.bx.implatform.ai.entity.AiConfig;
+import com.bx.implatform.ai.entity.AiGroupWorkspace;
 import com.bx.implatform.ai.entity.AiProvider;
 import com.bx.implatform.ai.entity.AiTask;
 import com.bx.implatform.ai.vo.AiConfigTestVO;
@@ -68,6 +69,8 @@ public class AiLlmClient {
     private final AiToolService toolService;
     private final AiAttachmentService attachmentService;
     private final AiWebService webService;
+    private final AiHarnessBridgeClient harnessBridgeClient;
+    private final AiSharedContextService sharedContextService;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
@@ -108,7 +111,391 @@ public class AiLlmClient {
         private final AttachmentStats attachmentStats;
     }
 
-    // ==================== 群聊回复 ====================
+    // ==================== 群聊工作区统一回复（支持 Harness 驱动 + 公共上下文 + 多AI受控互调） ====================
+
+    public String generateGroupWorkspaceReply(
+        Group group,
+        AiBot bot,
+        GroupMessage triggerMessage,
+        String explicitTaskPrompt,
+        String callerLabel,
+        List<AiBot> peerBots,
+        boolean allowPeerCall,
+        int remainingHops,
+        List<GroupMessage> recentRawMessages
+    ) {
+        AiConfig cfg = workspaceService.getRawConfig();
+        AiGroupWorkspace ws = sharedContextService.getOrCreateWorkspace(group.getId());
+        AiProvider provider = workspaceService.resolveProviderForBot(bot);
+        boolean isDirectProviderBot = "provider".equalsIgnoreCase(bot.getBotType());
+
+        // 1. 校验服务商就绪状态
+        if (isDirectProviderBot) {
+            if (provider == null || !workspaceService.isProviderReady(provider)) {
+                String pName = provider != null ? provider.getName() : bot.getName();
+                String pModel = provider != null ? provider.getModel() : "-";
+                return String.format(
+                    "⚠️ [%s · %s | 未调用外部 API]\n该服务商尚未配置有效 API Key 或未启用。\n请前往左侧「设置 → AI 助手配置」为「%s」填入 API Key、开启启用开关并点击「测试连通」。",
+                    pName, pModel, pName
+                );
+            }
+        } else if (StrUtil.isNotBlank(bot.getProviderCode())) {
+            if (provider == null || !workspaceService.isProviderReady(provider)) {
+                String pName = provider != null ? provider.getName() : bot.getProviderCode();
+                return String.format(
+                    "⚠️ [%s 绑定的服务商「%s」未就绪]\n请前往「设置 → AI 助手配置」启用并配置「%s」的 API Key，或将该角色改回跟随默认服务商。",
+                    bot.getName(), pName, pName
+                );
+            }
+        } else if ("mock".equalsIgnoreCase(cfg.getMode()) || provider == null || !workspaceService.isProviderReady(provider)) {
+            return runSmartMock(group, bot, triggerMessage, recentRawMessages);
+        }
+
+        // 2. 从群公共上下文单一真相源按该模型上限投影
+        int modelCtxLimit = provider.getContextLimit() != null ? provider.getContextLimit() : 200_000;
+        AiSharedContextService.ProjectedContext projected = sharedContextService.projectContextForModel(
+            group.getId(), modelCtxLimit, triggerMessage.getId()
+        );
+
+        // 3. 解析该服务商 + 本群有效驱动（harness vs api）
+        String globalDriver = AiWorkspaceService.normalizeDriverType(cfg.getDefaultDriverType(), "harness");
+        String providerDriver = AiWorkspaceService.normalizeDriverType(provider.getDriverType(), globalDriver);
+        boolean useHarness = Boolean.TRUE.equals(ws.getHarnessEnabled()) && "harness".equalsIgnoreCase(providerDriver);
+
+        if (useHarness) {
+            return runViaDeepSeekHarness(
+                group, ws, provider, bot, triggerMessage, explicitTaskPrompt, callerLabel,
+                peerBots, allowPeerCall, remainingHops, projected, recentRawMessages, !isDirectProviderBot
+            );
+        }
+
+        // 4. 轻量直连 API 驱动：同样共享同一份群公共上下文与多 AI 接力协议！
+        BuiltPrompt built = buildSharedContextApiMessages(
+            provider, group, ws, bot, triggerMessage, explicitTaskPrompt, callerLabel,
+            peerBots, allowPeerCall, remainingHops, projected, recentRawMessages, !isDirectProviderBot
+        );
+        ToolMode mode = isDirectProviderBot ? ToolMode.DIRECT_WEB : ToolMode.GROUP_ROLE;
+        String rawQuestion = StrUtil.isNotBlank(explicitTaskPrompt)
+            ? explicitTaskPrompt
+            : stripBotMention(triggerMessage.getContent(), bot.getName());
+        return executeChatCompletion(
+            provider, built, mode, group.getId(), bot.getName(), triggerMessage.getId(),
+            rawQuestion, projected.getEntryCount(), ws.getCompactTriggerTokens() != null ? ws.getCompactTriggerTokens() : 800_000,
+            "群公共上下文", projected
+        );
+    }
+
+    private String runViaDeepSeekHarness(
+        Group group,
+        AiGroupWorkspace ws,
+        AiProvider provider,
+        AiBot bot,
+        GroupMessage triggerMessage,
+        String explicitTaskPrompt,
+        String callerLabel,
+        List<AiBot> peerBots,
+        boolean allowPeerCall,
+        int remainingHops,
+        AiSharedContextService.ProjectedContext projected,
+        List<GroupMessage> recentRawMessages,
+        boolean includeWorkspaceSnapshot
+    ) {
+        StringBuilder promptSb = new StringBuilder();
+        promptSb.append("你现在运行在 Box-IM 群聊工作区（由 DeepSeek Harness 驱动）。\n");
+        promptSb.append("你的身份：").append(bot.getName()).append("（").append(StrUtil.blankToDefault(bot.getBadge(), "AI")).append("）\n");
+        if (StrUtil.isNotBlank(bot.getSystemPrompt())) {
+            promptSb.append("角色设定：").append(bot.getSystemPrompt()).append("\n");
+        }
+        promptSb.append("当前系统时间：").append(nowCnTimeString()).append("\n");
+        promptSb.append("当前群名称：").append(StrUtil.blankToDefault(group.getName(), "工作群")).append("\n");
+        promptSb.append("当前服务商与模型：").append(provider.getName()).append(" / ").append(provider.getModel()).append("\n");
+        promptSb.append("工作区沙盒规范：\n");
+        promptSb.append("- 仅允许读写当前群工作区目录（群上传文件已同步到 `files/`，普通产物放 `outputs/`）。\n");
+        if (!Boolean.FALSE.equals(ws.getAllowHtmlSandbox())) {
+            promptSb.append("- 如需生成 HTML 网页、交互原型、报表或可视化图表页面，请将完整 HTML 写入 `sandbox/` 目录（如 `sandbox/report.html`），系统会自动发布到隔离沙盒预览链接。\n");
+        }
+        if (includeWorkspaceSnapshot) {
+            List<AiTask> openTasks = workspaceService.listGroupTasks(group.getId(), "all").stream()
+                .filter(t -> !"done".equals(t.getStatus())).limit(8).collect(Collectors.toList());
+            if (!openTasks.isEmpty()) {
+                promptSb.append("当前群未完成待办：\n");
+                for (AiTask t : openTasks) {
+                    promptSb.append(String.format("- #%d [%s][%s] %s（负责人：%s）\n",
+                        t.getId(), t.getPriority(), t.getStatus(), t.getTitle(), t.getAssignee()));
+                }
+            }
+        }
+
+        appendPeerRelayInstruction(promptSb, peerBots, allowPeerCall, remainingHops);
+
+        promptSb.append("\n=== 群公共上下文（所有人类与群内AI透明共享，当前 ")
+            .append(AiSharedContextService.formatTokenK(projected.getActiveTotalTokens()))
+            .append(" / 自动压缩阈值 ")
+            .append(AiSharedContextService.formatTokenK(projected.getTriggerTokens()))
+            .append("） ===\n");
+        promptSb.append(projected.getRenderedText()).append("\n");
+
+        String taskLine = StrUtil.isNotBlank(explicitTaskPrompt)
+            ? explicitTaskPrompt
+            : StrUtil.blankToDefault(triggerMessage.getContent(), "");
+        String asker = StrUtil.isNotBlank(callerLabel)
+            ? callerLabel
+            : StrUtil.blankToDefault(triggerMessage.getSendNickName(), "群成员");
+        promptSb.append("\n=== 当前需要你处理的指令 ===\n")
+            .append(asker).append(": ").append(taskLine)
+            .append("\n\n请用简体中文、Markdown 格式清晰回复；不要自行伪造末尾的 API 回执。");
+
+        // 收集最近 3 条内的图片传给 Harness 多模态
+        JSONArray encodedImages = new JSONArray();
+        if (recentRawMessages != null) {
+            int startIdx = Math.max(0, recentRawMessages.size() - 4);
+            for (int i = startIdx; i < recentRawMessages.size() && encodedImages.size() < 3; i++) {
+                GroupMessage m = recentRawMessages.get(i);
+                if (MessageType.IMAGE.code().equals(m.getType())) {
+                    AiAttachmentService.ImageAttachment img = attachmentService.extractImageAttachment(m.getContent());
+                    if (StrUtil.isNotBlank(img.getDataUrl()) && img.getDataUrl().startsWith("data:")) {
+                        int comma = img.getDataUrl().indexOf(',');
+                        int semi = img.getDataUrl().indexOf(';');
+                        if (comma > 0 && semi > 5) {
+                            String mime = img.getDataUrl().substring(5, semi);
+                            String b64 = img.getDataUrl().substring(comma + 1);
+                            encodedImages.add(new JSONObject().fluentPut("mimeType", mime).fluentPut("data", b64));
+                        }
+                    }
+                }
+            }
+        }
+
+        JSONArray peerJson = new JSONArray();
+        if (peerBots != null) {
+            for (AiBot p : peerBots) {
+                peerJson.add(new JSONObject()
+                    .fluentPut("code", p.getCode())
+                    .fluentPut("name", p.getName())
+                    .fluentPut("badge", p.getBadge())
+                    .fluentPut("description", p.getDescription()));
+            }
+        }
+
+        int timeoutSec = ws.getPeerCallMaxSeconds() != null ? Math.min(200, ws.getPeerCallMaxSeconds()) : 150;
+        JSONObject res = harnessBridgeClient.runWorkspaceTurn(
+            group.getId(), ws, provider, promptSb.toString(), peerJson, encodedImages, timeoutSec
+        );
+
+        if (!Boolean.TRUE.equals(res.getBoolean("ok"))) {
+            String err = StrUtil.blankToDefault(res.getString("error"), "未知错误");
+            if (Boolean.TRUE.equals(res.getBoolean("aborted"))) {
+                return "⏹️ 当前 Harness 协作任务已被人工中止。";
+            }
+            return String.format(
+                "❌ [DeepSeek Harness 驱动执行失败 · %s / %s]\n耗时 %dms：%s\n可在「设置 → AI 助手配置」检查驱动健康状态，或临时将该服务商切换为「轻量 API 驱动」。",
+                provider.getName(), provider.getModel(), res.getLongValue("elapsedMs"), StrUtil.sub(err, 0, 320)
+            );
+        }
+
+        String reply = StrUtil.blankToDefault(res.getString("reply"), "已完成工作区任务处理。").trim();
+        List<String> toolLogs = new ArrayList<>();
+        JSONArray rawLogs = res.getJSONArray("toolLogs");
+        if (rawLogs != null) {
+            for (int i = 0; i < rawLogs.size(); i++) {
+                toolLogs.add("• " + rawLogs.getString(i));
+            }
+        }
+
+        // 若 Harness 在 sandbox/ 生成了新 HTML / 静态产物，附加一键沙盒隔离预览卡片
+        JSONArray sandboxFiles = res.getJSONArray("sandboxFiles");
+        StringBuilder sandboxBlock = new StringBuilder();
+        if (sandboxFiles != null && !sandboxFiles.isEmpty()) {
+            sandboxBlock.append("\n\n---\n### 🌐 HTML 沙盒隔离预览区（已发布）\n");
+            for (int i = 0; i < sandboxFiles.size(); i++) {
+                JSONObject sf = sandboxFiles.getJSONObject(i);
+                String fName = sf.getString("file");
+                String fUrl = sf.getString("url");
+                long fSize = sf.getLongValue("size");
+                sandboxBlock.append(String.format("- [%s](%s)（%s · 独立 CSP 沙盒安全预览）\n",
+                    fName, fUrl, attachmentService.formatFileSize(fSize)));
+            }
+        }
+
+        String reqModel = StrUtil.blankToDefault(res.getString("requestModel"), provider.getModel());
+        String retModel = StrUtil.blankToDefault(res.getString("returnedModel"), reqModel);
+        String modelTrace = retModel.equals(reqModel) ? reqModel : (reqModel + " → " + retModel);
+        long elapsedMs = res.getLongValue("elapsedMs");
+        JSONObject usage = res.getJSONObject("usage");
+        int totalTok = usage != null ? usage.getIntValue("totalTokens") : 0;
+        String ctxInfo = String.format("公共上下文：%s/%s",
+            AiSharedContextService.formatTokenK(projected.getActiveTotalTokens()),
+            AiSharedContextService.formatTokenK(projected.getTriggerTokens()));
+        String footer = String.format(
+            "%sDeepSeek Harness | %s | 模型：%s | %s | HTTP 200 | %dms%s",
+            RECEIPT_MARKER,
+            provider.getName(),
+            modelTrace,
+            ctxInfo,
+            elapsedMs,
+            totalTok > 0 ? (" | " + totalTok + " tokens") : ""
+        );
+        return decorateWithToolLogs(reply + sandboxBlock, toolLogs) + footer;
+    }
+
+    private BuiltPrompt buildSharedContextApiMessages(
+        AiProvider provider,
+        Group group,
+        AiGroupWorkspace ws,
+        AiBot bot,
+        GroupMessage triggerMessage,
+        String explicitTaskPrompt,
+        String callerLabel,
+        List<AiBot> peerBots,
+        boolean allowPeerCall,
+        int remainingHops,
+        AiSharedContextService.ProjectedContext projected,
+        List<GroupMessage> recentRawMessages,
+        boolean includeWorkspaceSnapshot
+    ) {
+        AttachmentStats stats = new AttachmentStats();
+        StringBuilder sysSb = new StringBuilder();
+        sysSb.append(bot.getSystemPrompt());
+        sysSb.append("\n\n=== 运行环境 ===");
+        sysSb.append("\n当前模式：群聊公共上下文模式（轻量 API 驱动）");
+        sysSb.append("\n当前系统时间：").append(nowCnTimeString());
+        sysSb.append("\n当前服务商：").append(provider.getName());
+        sysSb.append("\n当前调用模型：").append(provider.getModel());
+        sysSb.append("\n可用实时联网工具：get_weather、web_search、fetch_webpage。涉及天气/实时新闻/网址请直接调用工具。");
+        if (includeWorkspaceSnapshot) {
+            List<AiTask> openTasks = workspaceService.listGroupTasks(group.getId(), "all").stream()
+                .filter(t -> !"done".equals(t.getStatus())).limit(8).collect(Collectors.toList());
+            if (!openTasks.isEmpty()) {
+                sysSb.append("\n当前未完成群待办：\n").append(openTasks.stream()
+                    .map(t -> String.format("- #%d [%s][%s] %s（负责人：%s）", t.getId(), t.getPriority(), t.getStatus(), t.getTitle(), t.getAssignee()))
+                    .collect(Collectors.joining("\n")));
+            }
+        }
+        appendPeerRelayInstruction(sysSb, peerBots, allowPeerCall, remainingHops);
+        sysSb.append("\n输出要求：使用简体中文 Markdown 格式，结论先行；不要自行伪造末尾 API 回执。");
+
+        String asker = StrUtil.isNotBlank(callerLabel)
+            ? callerLabel
+            : StrUtil.blankToDefault(triggerMessage.getSendNickName(), "群成员");
+        String taskLine = StrUtil.isNotBlank(explicitTaskPrompt)
+            ? explicitTaskPrompt
+            : StrUtil.blankToDefault(triggerMessage.getContent(), "");
+
+        String userPrompt = projected.getRenderedText()
+            + "\n【当前需要你处理的指令】\n"
+            + asker + ": " + taskLine
+            + "\n\n请直接回复。";
+
+        JSONArray arr = new JSONArray();
+        arr.add(new JSONObject().fluentPut("role", "system").fluentPut("content", sysSb.toString()));
+
+        List<String> imgUrls = new ArrayList<>();
+        if (recentRawMessages != null) {
+            int start = Math.max(0, recentRawMessages.size() - 4);
+            for (int i = start; i < recentRawMessages.size() && imgUrls.size() < MAX_INLINE_IMAGES; i++) {
+                GroupMessage m = recentRawMessages.get(i);
+                if (MessageType.IMAGE.code().equals(m.getType())) {
+                    AiAttachmentService.ImageAttachment img = attachmentService.extractImageAttachment(m.getContent());
+                    if (StrUtil.isNotBlank(img.getDataUrl())) {
+                        imgUrls.add(img.getDataUrl());
+                        stats.setImagesAttached(stats.getImagesAttached() + 1);
+                    }
+                }
+            }
+        }
+        JSONObject usr = new JSONObject().fluentPut("role", "user");
+        if (!imgUrls.isEmpty()) {
+            JSONArray parts = new JSONArray();
+            parts.add(new JSONObject().fluentPut("type", "text").fluentPut("text", userPrompt));
+            for (String u : imgUrls) {
+                parts.add(new JSONObject().fluentPut("type", "image_url").fluentPut("image_url", new JSONObject().fluentPut("url", u)));
+            }
+            usr.put("content", parts);
+        } else {
+            usr.put("content", userPrompt);
+        }
+        arr.add(usr);
+        return new BuiltPrompt(arr, stats);
+    }
+
+    private void appendPeerRelayInstruction(StringBuilder sb, List<AiBot> peerBots, boolean allowPeerCall, int remainingHops) {
+        if (!allowPeerCall || remainingHops <= 0 || peerBots == null || peerBots.isEmpty()) {
+            sb.append("\n【多AI协同规则】当前不允许继续转派其他 AI（或已达接力跳数上限），请直接完成总结并回复群成员。\n");
+            return;
+        }
+        sb.append("\n【群内多 AI 协同接力规则（剩余可接力 ").append(remainingHops).append(" 跳）】\n");
+        sb.append("当前本群其他可协同 AI 成员：\n");
+        for (AiBot p : peerBots) {
+            sb.append("- ").append(p.getName()).append("（").append(StrUtil.blankToDefault(p.getBadge(), "AI"))
+                .append("）：").append(StrUtil.blankToDefault(p.getDescription(), "")).append("\n");
+        }
+        sb.append("仅当任务明确需要另一个 AI 接力完成下一步工作（例如你完成方案后交给另一位 AI 实现或审核）时，才在回复最后单独起一行写：\n");
+        sb.append("[[CALL_AI: 目标AI精确名称 | 给它的清晰任务说明与交付要求]]\n");
+        sb.append("常规单步问答请直接回复人类，不要无故转派；严禁转派给自己或反复互踢。\n");
+    }
+
+    /**
+     * 用于 80w -> 40w 自动/手动公共上下文分段压缩的高密度摘要生成器
+     */
+    public String summarizeContextChunk(String chunkText, int maxChars) {
+        AiProvider provider = workspaceService.getDefaultReadyProvider();
+        if (provider == null) {
+            return localFallbackSummary(chunkText, maxChars);
+        }
+        try {
+            String endpoint = normalizeChatUrl(provider.getBaseUrl());
+            String apiKey = StrUtil.blankToDefault(provider.getApiKey(), "ollama");
+            JSONObject reqBody = new JSONObject();
+            reqBody.put("model", provider.getModel());
+            reqBody.put("temperature", 0.2);
+            reqBody.put("stream", false);
+
+            JSONArray msgs = new JSONArray();
+            msgs.add(new JSONObject().fluentPut("role", "system").fluentPut("content",
+                "你是群聊公共上下文压缩器。请将以下群聊历史记录压缩为高密度、结构化的公共工作区记忆摘要（使用简体中文 Markdown），"
+                    + "务必完整保留：1) 已达成决策与关键事实；2) 各成员与各 AI 的核心观点；3) 已上传文件与已生成的沙盒 HTML / 代码文件路径及链接；"
+                    + "4) 未完成待办与待决问题。去除寒暄和冗余重复，总字数控制在 " + maxChars + " 字以内。"));
+            msgs.add(new JSONObject().fluentPut("role", "user").fluentPut("content", StrUtil.sub(chunkText, 0, 120_000)));
+            reqBody.put("messages", msgs);
+
+            HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(90))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(reqBody.toJSONString()))
+                .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                JSONObject root = JSON.parseObject(resp.body());
+                JSONArray choices = root.getJSONArray("choices");
+                if (choices != null && !choices.isEmpty()) {
+                    String content = choices.getJSONObject(0).getJSONObject("message").getString("content");
+                    if (StrUtil.isNotBlank(content)) {
+                        return content.trim();
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("调用大模型执行公共上下文压缩失败，降级本地提炼: {}", e.getMessage());
+        }
+        return localFallbackSummary(chunkText, maxChars);
+    }
+
+    private String localFallbackSummary(String chunkText, int maxChars) {
+        if (StrUtil.isBlank(chunkText)) return "";
+        String[] lines = chunkText.split("\n");
+        StringBuilder sb = new StringBuilder("### 自动归档要点\n");
+        for (String line : lines) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            if (sb.length() + t.length() > maxChars) break;
+            sb.append("- ").append(StrUtil.sub(t, 0, 200)).append("\n");
+        }
+        return sb.toString().trim();
+    }
+
+    // ==================== 群聊回复（兼容旧调用） ====================
 
     public String generateReply(
         Group group,
@@ -420,6 +807,23 @@ public class AiLlmClient {
         int contextWindowLimit,
         String sceneLabel
     ) {
+        return executeChatCompletion(provider, built, toolMode, groupIdForTools, botName, triggerMsgId,
+            rawQuestion, actualHistoryCount, contextWindowLimit, sceneLabel, null);
+    }
+
+    private String executeChatCompletion(
+        AiProvider provider,
+        BuiltPrompt built,
+        ToolMode toolMode,
+        Long groupIdForTools,
+        String botName,
+        Long triggerMsgId,
+        String rawQuestion,
+        int actualHistoryCount,
+        int contextWindowLimit,
+        String sceneLabel,
+        AiSharedContextService.ProjectedContext sharedProjected
+    ) {
         JSONArray messages = built.getMessages();
         AttachmentStats stats = built.getAttachmentStats();
 
@@ -593,13 +997,17 @@ public class AiLlmClient {
                     ? provider.getModel()
                     : provider.getModel() + " → " + retModel;
                 String thinkingTrace = formatThinkingLabel(effort, thinkingFallback, reasoningTokens, reasoningContent.length());
-                String ctxTrace = contextWindowLimit <= 0
-                    ? "0/0条(单轮)"
-                    : String.format("%d/%d条", actualHistoryCount, contextWindowLimit);
+                String ctxTrace = sharedProjected != null
+                    ? String.format("公共上下文：%s/%s",
+                        AiSharedContextService.formatTokenK(sharedProjected.getActiveTotalTokens()),
+                        AiSharedContextService.formatTokenK(sharedProjected.getTriggerTokens()))
+                    : (contextWindowLimit <= 0
+                        ? "上下文：0/0条(单轮)"
+                        : String.format("上下文：%d/%d条", actualHistoryCount, contextWindowLimit));
                 String attachTrace = stats.hasAny() ? (" | 附件：" + stats.formatSummary()) : "";
 
                 String footer = String.format(
-                    "%s%s | 模型：%s | 思考：%s | 上下文：%s%s | HTTP 200 | %dms%s",
+                    "%s%s | 模型：%s | 思考：%s | %s%s | HTTP 200 | %dms%s",
                     RECEIPT_MARKER,
                     provider.getName(),
                     modelTrace,

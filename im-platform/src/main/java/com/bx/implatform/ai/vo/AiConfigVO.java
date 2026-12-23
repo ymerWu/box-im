@@ -13,4 +13,7 @@ public class AiConfigVO {
     private Double temperature;
     private Integer contextWindow;
     private Boolean autoJoinNewGroup;
+    private String defaultDriverType;
+    private String harnessBridgeUrl;
+    private Boolean hasHarnessBridgeToken;
 }

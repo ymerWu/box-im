@@ -31,5 +31,20 @@ public class AiConfig {
 
     private Boolean autoJoinNewGroup;
 
+    /**
+     * 默认运行驱动：harness | api
+     */
+    private String defaultDriverType;
+
+    /**
+     * DeepSeek Harness Bridge 地址
+     */
+    private String harnessBridgeUrl;
+
+    /**
+     * Harness Bridge 内部鉴权 Token（可留空自动读服务器环境）
+     */
+    private String harnessBridgeToken;
+
     private Date updatedTime;
 }

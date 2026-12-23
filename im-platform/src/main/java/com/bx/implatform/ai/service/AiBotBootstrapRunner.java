@@ -75,9 +75,16 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
                 `temperature` DOUBLE NOT NULL DEFAULT 0.4,
                 `context_window` INT NOT NULL DEFAULT 20,
                 `auto_join_new_group` TINYINT(1) NOT NULL DEFAULT 1,
+                `default_driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness',
+                `harness_bridge_url` VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:8899',
+                `harness_bridge_token` VARCHAR(128) NOT NULL DEFAULT '',
                 `updated_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """);
+
+        ensureColumn("im_ai_config", "default_driver_type", "ALTER TABLE `im_ai_config` ADD COLUMN `default_driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness' AFTER `auto_join_new_group`");
+        ensureColumn("im_ai_config", "harness_bridge_url", "ALTER TABLE `im_ai_config` ADD COLUMN `harness_bridge_url` VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:8899' AFTER `default_driver_type`");
+        ensureColumn("im_ai_config", "harness_bridge_token", "ALTER TABLE `im_ai_config` ADD COLUMN `harness_bridge_token` VARCHAR(128) NOT NULL DEFAULT '' AFTER `harness_bridge_url`");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS `im_ai_bot` (
@@ -119,6 +126,8 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
                 `temperature` DOUBLE NOT NULL DEFAULT 0.4,
                 `thinking_effort` VARCHAR(16) NOT NULL DEFAULT '',
                 `context_window` INT NOT NULL DEFAULT 20,
+                `driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness',
+                `context_limit` INT NOT NULL DEFAULT 1000000,
                 `enabled` TINYINT(1) NOT NULL DEFAULT 0,
                 `is_default` TINYINT(1) NOT NULL DEFAULT 0,
                 `bot_user_id` BIGINT DEFAULT NULL,
@@ -131,9 +140,50 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """);
 
-        // 幂等为存量 im_ai_provider 表补充 thinking_effort 与 context_window 列
+        // 幂等为存量 im_ai_provider 表补充 thinking_effort、context_window、driver_type 与 context_limit 列
         ensureColumn("im_ai_provider", "thinking_effort", "ALTER TABLE `im_ai_provider` ADD COLUMN `thinking_effort` VARCHAR(16) NOT NULL DEFAULT '' AFTER `temperature`");
         ensureColumn("im_ai_provider", "context_window", "ALTER TABLE `im_ai_provider` ADD COLUMN `context_window` INT NOT NULL DEFAULT 20 AFTER `thinking_effort`");
+        ensureColumn("im_ai_provider", "driver_type", "ALTER TABLE `im_ai_provider` ADD COLUMN `driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness' AFTER `context_window`");
+        ensureColumn("im_ai_provider", "context_limit", "ALTER TABLE `im_ai_provider` ADD COLUMN `context_limit` INT NOT NULL DEFAULT 1000000 AFTER `driver_type`");
+
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS `im_ai_group_workspace` (
+                `group_id` BIGINT NOT NULL PRIMARY KEY,
+                `harness_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+                `allow_terminal` TINYINT(1) NOT NULL DEFAULT 1,
+                `allow_html_sandbox` TINYINT(1) NOT NULL DEFAULT 1,
+                `context_max_tokens` INT NOT NULL DEFAULT 1000000,
+                `compact_trigger_tokens` INT NOT NULL DEFAULT 800000,
+                `compact_target_tokens` INT NOT NULL DEFAULT 400000,
+                `current_tokens` INT NOT NULL DEFAULT 0,
+                `compaction_count` INT NOT NULL DEFAULT 0,
+                `last_compacted_time` DATETIME DEFAULT NULL,
+                `peer_call_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+                `peer_call_max_hops` INT NOT NULL DEFAULT 3,
+                `peer_call_max_seconds` INT NOT NULL DEFAULT 180,
+                `peer_call_whitelist` VARCHAR(512) NOT NULL DEFAULT '',
+                `workspace_rules` TEXT,
+                `updated_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """);
+
+        jdbcTemplate.execute("""
+            CREATE TABLE IF NOT EXISTS `im_ai_shared_context` (
+                `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                `group_id` BIGINT NOT NULL,
+                `entry_type` VARCHAR(32) NOT NULL DEFAULT 'message',
+                `speaker_type` VARCHAR(16) NOT NULL DEFAULT 'human',
+                `speaker_name` VARCHAR(64) NOT NULL DEFAULT '',
+                `bot_code` VARCHAR(64) NOT NULL DEFAULT '',
+                `content` MEDIUMTEXT NOT NULL,
+                `token_count` INT NOT NULL DEFAULT 0,
+                `compacted` TINYINT(1) NOT NULL DEFAULT 0,
+                `compaction_batch_id` BIGINT DEFAULT NULL,
+                `source_msg_id` BIGINT DEFAULT NULL,
+                `created_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                KEY `idx_shared_ctx_group` (`group_id`, `compacted`, `id`)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            """);
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS `im_ai_task` (
@@ -342,6 +392,8 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
         p.setTemperature(0.4);
         p.setThinkingEffort("");
         p.setContextWindow(20);
+        p.setDriverType("harness");
+        p.setContextLimit(("deepseek".equals(code) || "gemini".equals(code)) ? 1000000 : 200000);
         p.setEnabled(false);
         p.setIsDefault(false);
         p.setLastTestMsg("");

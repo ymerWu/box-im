@@ -3,13 +3,19 @@ import type { FriendVO } from '@/api/friend/types';
 import type {
   AiBotUpdateDTO,
   AiBotVO,
+  AiCompactionResultVO,
   AiConfigTestVO,
   AiConfigUpdateDTO,
   AiConfigVO,
+  AiGroupWorkspaceDetailVO,
+  AiGroupWorkspaceDTO,
+  AiGroupWorkspaceVO,
+  AiHarnessHealthVO,
   AiKnowledgeDTO,
   AiKnowledgeVO,
   AiProviderSaveDTO,
   AiProviderVO,
+  AiSharedContextPanelVO,
   AiTaskDTO,
   AiTaskVO
 } from './types';
@@ -32,6 +38,50 @@ export const testAiConfig = (data?: AiConfigUpdateDTO) =>
     url: '/ai/config/test',
     method: 'post',
     data: data || {}
+  });
+
+export const getAiHarnessHealth = () =>
+  request<AiHarnessHealthVO>({
+    url: '/ai/harness/health',
+    method: 'get'
+  });
+
+export const getGroupAiWorkspace = (groupId: number) =>
+  request<AiGroupWorkspaceDetailVO>({
+    url: `/ai/group/${groupId}/workspace`,
+    method: 'get'
+  });
+
+export const updateGroupAiWorkspace = (groupId: number, data: AiGroupWorkspaceDTO) =>
+  request<AiGroupWorkspaceVO>({
+    url: `/ai/group/${groupId}/workspace`,
+    method: 'put',
+    data
+  });
+
+export const getGroupAiSharedContext = (groupId: number, includeArchived = false, limit = 80) =>
+  request<AiSharedContextPanelVO>({
+    url: `/ai/group/${groupId}/shared-context`,
+    method: 'get',
+    params: { includeArchived, limit }
+  });
+
+export const compactGroupAiSharedContext = (groupId: number) =>
+  request<AiCompactionResultVO>({
+    url: `/ai/group/${groupId}/shared-context/compact`,
+    method: 'post'
+  });
+
+export const resetGroupAiSharedContext = (groupId: number) =>
+  request<void>({
+    url: `/ai/group/${groupId}/shared-context/reset`,
+    method: 'post'
+  });
+
+export const stopGroupAiRun = (groupId: number) =>
+  request<void>({
+    url: `/ai/group/${groupId}/stop`,
+    method: 'post'
   });
 
 export const listAiProviders = () =>

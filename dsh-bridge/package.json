@@ -1,0 +1,10 @@
+{
+  "name": "boxim-dsh-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Box-IM to DeepSeek Harness (dsh) workspace & HTML sandbox HTTP bridge",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

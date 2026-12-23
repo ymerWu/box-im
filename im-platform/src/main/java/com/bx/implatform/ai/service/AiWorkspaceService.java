@@ -97,6 +97,24 @@ public class AiWorkspaceService {
         return Math.max(0, Math.min(100, raw));
     }
 
+    public static String normalizeDriverType(String raw, String fallback) {
+        if (StrUtil.isBlank(raw)) {
+            return fallback;
+        }
+        String v = raw.trim().toLowerCase();
+        if ("api".equals(v) || "harness".equals(v)) {
+            return v;
+        }
+        return fallback;
+    }
+
+    public static int clampContextLimit(Integer raw, int fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        return Math.max(8_000, Math.min(1_000_000, raw));
+    }
+
     // ==================== 全局配置 ====================
 
     public AiConfig getRawConfig() {
@@ -254,6 +272,9 @@ public class AiWorkspaceService {
         vo.setTemperature(cfg.getTemperature());
         vo.setContextWindow(cfg.getContextWindow());
         vo.setAutoJoinNewGroup(Boolean.TRUE.equals(cfg.getAutoJoinNewGroup()));
+        vo.setDefaultDriverType(normalizeDriverType(cfg.getDefaultDriverType(), "harness"));
+        vo.setHarnessBridgeUrl(StrUtil.blankToDefault(cfg.getHarnessBridgeUrl(), "http://127.0.0.1:8899"));
+        vo.setHasHarnessBridgeToken(StrUtil.isNotBlank(cfg.getHarnessBridgeToken()));
         return vo;
     }
 
@@ -270,6 +291,17 @@ public class AiWorkspaceService {
         }
         if (dto.getAutoJoinNewGroup() != null) {
             cfg.setAutoJoinNewGroup(dto.getAutoJoinNewGroup());
+        }
+        if (StrUtil.isNotBlank(dto.getDefaultDriverType())) {
+            cfg.setDefaultDriverType(normalizeDriverType(dto.getDefaultDriverType(), "harness"));
+        }
+        if (StrUtil.isNotBlank(dto.getHarnessBridgeUrl())) {
+            cfg.setHarnessBridgeUrl(dto.getHarnessBridgeUrl().trim());
+        }
+        if (Boolean.TRUE.equals(dto.getClearHarnessBridgeToken())) {
+            cfg.setHarnessBridgeToken("");
+        } else if (StrUtil.isNotBlank(dto.getHarnessBridgeToken())) {
+            cfg.setHarnessBridgeToken(dto.getHarnessBridgeToken().trim());
         }
         cfg.setUpdatedTime(new Date());
         aiConfigMapper.updateById(cfg);
@@ -338,6 +370,9 @@ public class AiWorkspaceService {
         AiConfig globalCfg = getRawConfig();
         int defaultWin = clampContextWindow(globalCfg.getContextWindow(), 20);
         p.setContextWindow(clampContextWindow(dto.getContextWindow(), defaultWin));
+        String defDriver = normalizeDriverType(globalCfg.getDefaultDriverType(), "harness");
+        p.setDriverType(normalizeDriverType(dto.getDriverType(), defDriver));
+        p.setContextLimit(clampContextLimit(dto.getContextLimit(), 200_000));
         boolean enabled = dto.getEnabled() == null || Boolean.TRUE.equals(dto.getEnabled());
         p.setEnabled(enabled);
         p.setIsDefault(Boolean.TRUE.equals(dto.getIsDefault()));
@@ -380,6 +415,12 @@ public class AiWorkspaceService {
         }
         if (dto.getContextWindow() != null) {
             p.setContextWindow(clampContextWindow(dto.getContextWindow(), 20));
+        }
+        if (dto.getDriverType() != null) {
+            p.setDriverType(normalizeDriverType(dto.getDriverType(), "harness"));
+        }
+        if (dto.getContextLimit() != null) {
+            p.setContextLimit(clampContextLimit(dto.getContextLimit(), 200_000));
         }
         if (dto.getEnabled() != null) {
             p.setEnabled(dto.getEnabled());
@@ -587,6 +628,8 @@ public class AiWorkspaceService {
         vo.setTemperature(p.getTemperature());
         vo.setThinkingEffort(normalizeThinkingEffort(p.getThinkingEffort()));
         vo.setContextWindow(clampContextWindow(p.getContextWindow(), 20));
+        vo.setDriverType(normalizeDriverType(p.getDriverType(), "harness"));
+        vo.setContextLimit(clampContextLimit(p.getContextLimit(), ("deepseek".equals(p.getCode()) || "gemini".equals(p.getCode())) ? 1_000_000 : 200_000));
         vo.setEnabled(Boolean.TRUE.equals(p.getEnabled()));
         vo.setReady(isProviderReady(p));
         vo.setIsDefault(Boolean.TRUE.equals(p.getIsDefault()));
@@ -799,6 +842,10 @@ public class AiWorkspaceService {
         return listBots(groupId);
     }
 
+    public void sendGroupSystemTip(Long groupId, Long operatorId, String tipText) {
+        sendSystemTip(groupId, operatorId, tipText);
+    }
+
     private void sendSystemTip(Long groupId, Long operatorId, String tipText) {
         try {
             GroupMessage msg = new GroupMessage();
@@ -872,6 +919,8 @@ public class AiWorkspaceService {
             vo.setProviderModel(effective.getModel());
             vo.setProviderThinkingEffort(normalizeThinkingEffort(effective.getThinkingEffort()));
             vo.setProviderContextWindow(clampContextWindow(effective.getContextWindow(), 20));
+            vo.setProviderDriverType(normalizeDriverType(effective.getDriverType(), "harness"));
+            vo.setProviderContextLimit(clampContextLimit(effective.getContextLimit(), 200_000));
             vo.setProviderReady(isProviderReady(effective));
         } else {
             vo.setProviderId(null);
@@ -879,6 +928,8 @@ public class AiWorkspaceService {
             vo.setProviderModel("Mock");
             vo.setProviderThinkingEffort("");
             vo.setProviderContextWindow(clampContextWindow(getRawConfig().getContextWindow(), 20));
+            vo.setProviderDriverType("api");
+            vo.setProviderContextLimit(128_000);
             vo.setProviderReady(false);
         }
         return vo;
