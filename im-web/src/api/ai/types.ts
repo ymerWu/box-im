@@ -166,10 +166,108 @@ export interface AiWorkspaceFileVO {
   previewUrl?: string;
 }
 
+export interface AiSandboxHostVO {
+  memTotalMb: number;
+  memAvailMb: number;
+  memUsedMb: number;
+  memUsedPct: number;
+  diskTotalGb: number;
+  diskAvailGb: number;
+  diskUsedPct: number;
+  loadAvg1m: number;
+  bridgeRssMb: number;
+  bwrapAvailable: boolean;
+}
+
+export interface AiSandboxPolicyVO {
+  portStart: number;
+  portEnd: number;
+  maxServices: number;
+  defaultTtlMinutes: number;
+  maxRuntimeMinutes: number;
+  maxServiceMemMb: number;
+  maxWarmWorkers: number;
+  warmIdleMinutes: number;
+  minHostAvailMemMb: number;
+}
+
+export interface AiSandboxServiceVO {
+  id: string;
+  groupId: number;
+  groupName?: string;
+  groupDissolved?: boolean;
+  name: string;
+  port: number;
+  pid: number;
+  command: string;
+  status: string;
+  rssMb: number;
+  uptimeSec: number;
+  idleSec: number;
+  ttlMinutes: number;
+  remainTtlSec: number;
+  startedAt: string;
+  lastAccessAt: string;
+  previewUrl: string;
+  logLines: number;
+}
+
+export interface AiSandboxWarmWorkerVO {
+  groupId?: number;
+  groupName?: string;
+  pid: number;
+  modelId: string;
+  busy: boolean;
+  rssMb: number;
+  idleSec: number;
+  startedAt?: string;
+}
+
+export interface AiSandboxSpaceVO {
+  groupId: number;
+  groupName?: string;
+  groupDissolved?: boolean;
+  workspaceBytes: number;
+  sandboxBytes: number;
+  totalBytes: number;
+  workspaceFileCount: number;
+  sandboxFileCount: number;
+  runningServiceCount: number;
+  services: AiSandboxServiceVO[];
+  hasWarmWorker: boolean;
+  warmWorker?: AiSandboxWarmWorkerVO | null;
+  totalRssMb: number;
+  lastActiveTime?: string | null;
+  staleDays: number;
+}
+
+export interface AiSandboxStoppedEventVO {
+  id: string;
+  groupId: number;
+  groupName?: string;
+  name: string;
+  port: number;
+  reason: string;
+  stoppedAt: string;
+}
+
+export interface AiSandboxOverviewVO {
+  ok: boolean;
+  error?: string;
+  host?: AiSandboxHostVO;
+  policy?: AiSandboxPolicyVO;
+  services?: AiSandboxServiceVO[];
+  warmWorkers?: AiSandboxWarmWorkerVO[];
+  spaces?: AiSandboxSpaceVO[];
+  recentStopped?: AiSandboxStoppedEventVO[];
+}
+
 export interface AiGroupWorkspaceDetailVO {
   workspace: AiGroupWorkspaceVO;
   workspaceFiles: AiWorkspaceFileVO[];
   sandboxFiles: AiWorkspaceFileVO[];
+  services?: AiSandboxServiceVO[];
+  warmWorker?: AiSandboxWarmWorkerVO | null;
 }
 
 export interface AiSharedContextEntryVO {

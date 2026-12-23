@@ -15,6 +15,9 @@ import type {
   AiKnowledgeVO,
   AiProviderSaveDTO,
   AiProviderVO,
+  AiSandboxOverviewVO,
+  AiSandboxPolicyVO,
+  AiSandboxServiceVO,
   AiSharedContextPanelVO,
   AiTaskDTO,
   AiTaskVO
@@ -81,6 +84,62 @@ export const resetGroupAiSharedContext = (groupId: number) =>
 export const stopGroupAiRun = (groupId: number) =>
   request<void>({
     url: `/ai/group/${groupId}/stop`,
+    method: 'post'
+  });
+
+export const getAiSandboxOverview = () =>
+  request<AiSandboxOverviewVO>({
+    url: '/ai/sandbox/overview',
+    method: 'get'
+  });
+
+export const updateAiSandboxPolicy = (data: Partial<AiSandboxPolicyVO>) =>
+  request<{ ok: boolean; policy: AiSandboxPolicyVO }>({
+    url: '/ai/sandbox/policy',
+    method: 'put',
+    data
+  });
+
+export const stopAllAiSandboxRuntimes = () =>
+  request<{ ok: boolean; stoppedServices: number; releasedWorkers: number }>({
+    url: '/ai/sandbox/stop-all',
+    method: 'post'
+  });
+
+export const stopAiSandboxService = (serviceId: string) =>
+  request<{ ok: boolean; stopped: boolean }>({
+    url: `/ai/sandbox/services/${encodeURIComponent(serviceId)}/stop`,
+    method: 'post'
+  });
+
+export const getAiSandboxServiceLogs = (serviceId: string) =>
+  request<{ ok: boolean; service?: AiSandboxServiceVO; logs?: string; error?: string }>({
+    url: `/ai/sandbox/services/${encodeURIComponent(serviceId)}/logs`,
+    method: 'get'
+  });
+
+export const stopGroupAiSandboxRuntime = (groupId: number) =>
+  request<{ ok: boolean; stoppedServices: number; releasedWorker: boolean }>({
+    url: `/ai/sandbox/groups/${groupId}/stop-all`,
+    method: 'post'
+  });
+
+export const deleteGroupAiSandboxFile = (groupId: number, path: string) =>
+  request<{ ok: boolean; deleted: string }>({
+    url: `/ai/sandbox/groups/${groupId}/sandbox-file`,
+    method: 'delete',
+    params: { path }
+  });
+
+export const clearGroupAiSandboxHtml = (groupId: number) =>
+  request<{ ok: boolean }>({
+    url: `/ai/sandbox/groups/${groupId}/clear-sandbox`,
+    method: 'post'
+  });
+
+export const purgeGroupAiSandboxSpace = (groupId: number) =>
+  request<{ ok: boolean; stoppedServices: number; releasedWorker: boolean }>({
+    url: `/ai/sandbox/groups/${groupId}/purge`,
     method: 'post'
   });
 

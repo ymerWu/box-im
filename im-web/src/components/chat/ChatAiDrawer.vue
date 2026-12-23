@@ -212,11 +212,58 @@
 
         <!-- Tab 3: 工作区、HTML 沙盒与防循环规则 -->
         <el-tab-pane label="工作区 & 沙盒" name="workspace">
+          <!-- 3.0 本群动态后端服务与常驻热进程管控 -->
+          <div class="ws-block runtime-block">
+            <div class="ws-block-head">
+              <strong>🚀 本群运行中的动态服务 &amp; 进程</strong>
+              <div class="head-inline-btns">
+                <el-button link type="primary" size="small" :loading="loadingWorkspace" @click="loadWorkspaceDetail">刷新</el-button>
+                <el-button
+                  v-if="groupServices.length || groupWarmWorker"
+                  link
+                  type="danger"
+                  size="small"
+                  :loading="stoppingGroupRuntime"
+                  @click="onStopGroupRuntime">
+                  一键释放
+                </el-button>
+              </div>
+            </div>
+            <div v-if="groupWarmWorker" class="warm-strip">
+              <span>⚡ 常驻 Harness 热进程驻留中（<code>{{ groupWarmWorker.modelId }}</code> · 内存 {{ groupWarmWorker.rssMb }}MB · 空闲 {{ groupWarmWorker.idleSec }}s）</span>
+            </div>
+            <div v-if="groupServices.length" class="file-list" style="margin-top: 6px">
+              <div v-for="sv in groupServices" :key="sv.id" class="file-row service">
+                <div class="file-info">
+                  <div class="file-name">{{ sv.name }} <span class="svc-port-tag">:{{ sv.port }} · {{ sv.rssMb }}MB</span></div>
+                  <div class="file-meta">空闲 {{ Math.ceil(sv.remainTtlSec / 60) }} 分钟后自动休眠 · <code>{{ sv.command }}</code></div>
+                </div>
+                <div class="row-btns">
+                  <a class="sandbox-open-link svc-link" :href="sv.previewUrl" target="_blank" rel="noopener noreferrer">打开 ↗</a>
+                  <el-button size="small" type="danger" plain @click="onStopOneService(sv)">停止</el-button>
+                </div>
+              </div>
+            </div>
+            <div v-else-if="!groupWarmWorker" class="empty-inline">
+              本群当前无运行中的动态服务或常驻进程（0 占用）。群内发 <code>/sandbox stop</code> 可随时关闭本群所有服务，全局管理请前往「设置 → AI 助手配置」。
+            </div>
+          </div>
+
           <!-- 3.1 HTML 沙盒隔离预览区 -->
           <div class="ws-block">
             <div class="ws-block-head">
               <strong>🌐 HTML 沙盒隔离预览区（<code>sandbox/</code>）</strong>
-              <el-button link type="primary" size="small" :loading="loadingWorkspace" @click="loadWorkspaceDetail">刷新文件</el-button>
+              <div class="head-inline-btns">
+                <el-button
+                  v-if="sandboxFiles.length"
+                  link
+                  type="danger"
+                  size="small"
+                  @click="onClearAllSandboxHtml">
+                  下线全部
+                </el-button>
+                <el-button link type="primary" size="small" :loading="loadingWorkspace" @click="loadWorkspaceDetail">刷新文件</el-button>
+              </div>
             </div>
             <div class="sub-hint" style="margin-bottom: 8px">
               AI 写入群目录 <code>sandbox/</code> 的网页会自动发布到带 CSP sandbox 隔离头的独立只读预览区，无法触碰主站登录态与宿主机目录。
@@ -227,14 +274,17 @@
                   <div class="file-name">{{ sf.path }}</div>
                   <div class="file-meta">{{ formatBytes(sf.size) }} · {{ formatShortTime(sf.updatedTime) }}</div>
                 </div>
-                <a
-                  v-if="sf.previewUrl"
-                  class="sandbox-open-link"
-                  :href="sf.previewUrl"
-                  target="_blank"
-                  rel="noopener noreferrer">
-                  沙盒预览 ↗
-                </a>
+                <div class="row-btns">
+                  <a
+                    v-if="sf.previewUrl"
+                    class="sandbox-open-link"
+                    :href="sf.previewUrl"
+                    target="_blank"
+                    rel="noopener noreferrer">
+                    沙盒预览 ↗
+                  </a>
+                  <el-button link type="danger" size="small" @click="onDeleteOneSandboxFile(sf.path)">删除</el-button>
+                </div>
               </div>
             </div>
             <div v-else class="empty-inline">
@@ -435,10 +485,12 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   addAiKnowledge,
+  clearGroupAiSandboxHtml,
   compactGroupAiSharedContext,
   createGroupAiTask,
   deleteAiKnowledge,
   deleteAiTask,
+  deleteGroupAiSandboxFile,
   getAiConfig,
   getGroupAiSharedContext,
   getGroupAiWorkspace,
@@ -447,7 +499,9 @@ import {
   listAiKnowledge,
   listGroupAiTasks,
   resetGroupAiSharedContext,
+  stopAiSandboxService,
   stopGroupAiRun,
+  stopGroupAiSandboxRuntime,
   toggleGroupAiBot,
   updateAiTask,
   updateGroupAiWorkspace
@@ -457,6 +511,8 @@ import type {
   AiConfigVO,
   AiGroupWorkspaceVO,
   AiKnowledgeVO,
+  AiSandboxServiceVO,
+  AiSandboxWarmWorkerVO,
   AiSharedContextEntryVO,
   AiSharedContextPanelVO,
   AiTaskVO,
@@ -497,8 +553,11 @@ const knowledgeList = ref<AiKnowledgeVO[]>([]);
 const workspace = ref<AiGroupWorkspaceVO | null>(null);
 const workspaceFiles = ref<AiWorkspaceFileVO[]>([]);
 const sandboxFiles = ref<AiWorkspaceFileVO[]>([]);
+const groupServices = ref<AiSandboxServiceVO[]>([]);
+const groupWarmWorker = ref<AiSandboxWarmWorkerVO | null>(null);
 const loadingWorkspace = ref(false);
 const savingWorkspace = ref(false);
+const stoppingGroupRuntime = ref(false);
 
 const wsForm = reactive({
   harnessEnabled: true,
@@ -597,6 +656,8 @@ const loadWorkspaceDetail = async () => {
     workspace.value = detail.workspace;
     workspaceFiles.value = detail.workspaceFiles || [];
     sandboxFiles.value = detail.sandboxFiles || [];
+    groupServices.value = detail.services || [];
+    groupWarmWorker.value = detail.warmWorker || null;
     syncWsForm(detail.workspace);
   } finally {
     loadingWorkspace.value = false;
@@ -634,6 +695,8 @@ const loadAll = async () => {
     workspace.value = wsDetail.workspace;
     workspaceFiles.value = wsDetail.workspaceFiles || [];
     sandboxFiles.value = wsDetail.sandboxFiles || [];
+    groupServices.value = wsDetail.services || [];
+    groupWarmWorker.value = wsDetail.warmWorker || null;
     syncWsForm(wsDetail.workspace);
     sharedContext.value = ctxData;
   } finally {
@@ -731,6 +794,37 @@ const onStopAiRun = async () => {
   } finally {
     stoppingRun.value = false;
   }
+};
+
+const onStopOneService = async (sv: AiSandboxServiceVO) => {
+  await stopAiSandboxService(sv.id);
+  ElMessage.success(`已停止动态服务「${sv.name}」`);
+  await loadWorkspaceDetail();
+};
+
+const onStopGroupRuntime = async () => {
+  stoppingGroupRuntime.value = true;
+  try {
+    const res = await stopGroupAiSandboxRuntime(props.groupId);
+    ElMessage.success(`已停止 ${res.stoppedServices} 个动态服务${res.releasedWorker ? '并释放常驻热进程' : ''}`);
+    await loadWorkspaceDetail();
+  } finally {
+    stoppingGroupRuntime.value = false;
+  }
+};
+
+const onDeleteOneSandboxFile = async (relPath: string) => {
+  await ElMessageBox.confirm(`确认删除沙盒页面「${relPath}」并下线其预览链接吗？`, '删除沙盒文件', { type: 'warning' });
+  await deleteGroupAiSandboxFile(props.groupId, relPath);
+  ElMessage.success(`已删除并下线 ${relPath}`);
+  await loadWorkspaceDetail();
+};
+
+const onClearAllSandboxHtml = async () => {
+  await ElMessageBox.confirm('确认下线并清空本群全部 HTML 沙盒预览文件吗？', '下线全部预览', { type: 'warning' });
+  await clearGroupAiSandboxHtml(props.groupId);
+  ElMessage.success('已下线并清空本群 HTML 沙盒');
+  await loadWorkspaceDetail();
 };
 
 const onToggleBot = async (bot: AiBotVO, joined: boolean) => {
@@ -956,6 +1050,54 @@ defineExpose({ open });
     &.sandbox {
       background: #eff6ff;
       border-color: #bfdbfe;
+    }
+
+    &.service {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+    }
+  }
+
+  .runtime-block {
+    border-color: #fed7aa;
+    background: #fffdf9;
+  }
+
+  .head-inline-btns,
+  .row-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .warm-strip {
+    font-size: 11.5px;
+    color: #1e40af;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    padding: 5px 8px;
+
+    code {
+      background: rgba(255, 255, 255, 0.7);
+      padding: 0 4px;
+      border-radius: 3px;
+    }
+  }
+
+  .svc-port-tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: #047857;
+    margin-left: 4px;
+  }
+
+  .sandbox-open-link.svc-link {
+    background: #059669;
+
+    &:hover {
+      background: #047857;
     }
   }
 

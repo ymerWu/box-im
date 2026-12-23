@@ -44,6 +44,7 @@ public class AiGroupOrchestrator {
     private static final Set<Integer> RECORDABLE_TYPES = Set.of(AiMsgTypes.TEXT, AiMsgTypes.IMAGE, AiMsgTypes.FILE);
     private static final Set<String> STOP_CMDS = Set.of("/stop", "/停止", "/中止");
     private static final Set<String> COMPACT_CMDS = Set.of("/compact", "/压缩");
+    private static final Set<String> SANDBOX_STOP_CMDS = Set.of("/sandbox stop", "/沙盒停止", "/关闭沙盒");
 
     private final Map<Long, Long> groupAbortTimestamps = new ConcurrentHashMap<>();
 
@@ -65,6 +66,22 @@ public class AiGroupOrchestrator {
         );
     }
 
+    /**
+     * 群聊解散时自动停止该群所有动态沙盒服务、释放热进程并彻底清空磁盘工作区与沙盒目录
+     */
+    public void onGroupDissolved(Long groupId) {
+        if (groupId == null) return;
+        EXECUTOR.execute(() -> {
+            try {
+                harnessBridgeClient.purgeGroupSandboxSpace(groupId);
+                sharedContextService.resetSharedContext(groupId);
+                log.info("群聊 {} 已解散，已自动释放动态服务并清空群工作区与沙盒空间", groupId);
+            } catch (Exception e) {
+                log.warn("群聊 {} 解散自动清理沙盒空间异常: {}", groupId, e.getMessage());
+            }
+        });
+    }
+
     public void onGroupMessageSent(PlatformChatMessage message, List<Long> atUserIds) {
         if (message == null || message.getType() == null || !RECORDABLE_TYPES.contains(message.getType())) {
             return;
@@ -82,6 +99,22 @@ public class AiGroupOrchestrator {
             }
             if (COMPACT_CMDS.contains(lower)) {
                 EXECUTOR.execute(() -> handleManualCompactCommand(message));
+                return;
+            }
+            if (SANDBOX_STOP_CMDS.contains(lower)) {
+                EXECUTOR.execute(() -> {
+                    com.alibaba.fastjson.JSONObject res = harnessBridgeClient.stopGroupSandboxRuntime(message.getGroupId());
+                    int svcCnt = res.getIntValue("stoppedServices");
+                    boolean workerRel = Boolean.TRUE.equals(res.getBoolean("releasedWorker"));
+                    workspaceService.sendGroupSystemTip(
+                        message.getGroupId(),
+                        message.getSendId(),
+                        String.format("🛑 %s 已手动停止本群沙盒运行环境（关闭 %d 个动态服务%s）",
+                            StrUtil.blankToDefault(message.getSendNickName(), "成员"),
+                            svcCnt,
+                            workerRel ? "，并释放了常驻工作区进程" : "")
+                    );
+                });
                 return;
             }
         }

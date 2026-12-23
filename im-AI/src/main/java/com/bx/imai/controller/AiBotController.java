@@ -1,5 +1,6 @@
 package com.bx.imai.controller;
 
+import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.bx.imai.dto.*;
 import com.bx.imai.entity.AiGroupWorkspace;
@@ -8,6 +9,7 @@ import com.bx.imai.entity.AiTask;
 import com.bx.imai.port.AiApiResult;
 import com.bx.imai.port.AiPlatformPort;
 import com.bx.imai.port.PlatformFriend;
+import com.bx.imai.port.PlatformGroup;
 import com.bx.imai.port.PlatformSession;
 import com.bx.imai.service.*;
 import com.bx.imai.vo.AiBotVO;
@@ -76,7 +78,114 @@ public class AiBotController {
         data.put("workspace", ws);
         data.put("workspaceFiles", files.getJSONArray("workspaceFiles"));
         data.put("sandboxFiles", files.getJSONArray("sandboxFiles"));
+        data.put("services", files.getJSONArray("services"));
+        data.put("warmWorker", files.getJSONObject("warmWorker"));
         return AiApiResult.success(data);
+    }
+
+    // ==================== 全局与单群沙盒空间及动态服务管控台 ====================
+
+    @GetMapping("/sandbox/overview")
+    @Operation(summary = "获取全服务器沙盒资源水位、运行中动态服务、常驻热进程及各群空间清单")
+    public AiApiResult<JSONObject> getSandboxOverview() {
+        platformPort.getCurrentSession();
+        JSONObject overview = harnessBridgeClient.getSandboxOverview();
+        if (Boolean.TRUE.equals(overview.getBoolean("ok"))) {
+            enrichGroupMeta(overview.getJSONArray("spaces"));
+            enrichGroupMeta(overview.getJSONArray("services"));
+            enrichGroupMeta(overview.getJSONArray("warmWorkers"));
+            enrichGroupMeta(overview.getJSONArray("recentStopped"));
+        }
+        return AiApiResult.success(overview);
+    }
+
+    @PutMapping("/sandbox/policy")
+    @Operation(summary = "更新全局动态沙盒服务并发上限、空闲自动休眠时间与内存红线策略")
+    public AiApiResult<JSONObject> updateSandboxPolicy(@RequestBody JSONObject policy) {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.updateSandboxPolicy(policy));
+    }
+
+    @PostMapping("/sandbox/stop-all")
+    @Operation(summary = "全局紧急刹车：一键停止全部动态沙盒服务并释放全部常驻热进程")
+    public AiApiResult<JSONObject> stopAllSandboxRuntimes() {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.stopAllSandboxRuntimes());
+    }
+
+    @PostMapping("/sandbox/services/{serviceId}/stop")
+    @Operation(summary = "停止指定动态沙盒服务并回收端口与进程组")
+    public AiApiResult<JSONObject> stopSandboxService(@PathVariable String serviceId) {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.stopSandboxService(serviceId));
+    }
+
+    @GetMapping("/sandbox/services/{serviceId}/logs")
+    @Operation(summary = "查看指定运行中动态沙盒服务的实时输出日志")
+    public AiApiResult<JSONObject> getSandboxServiceLogs(@PathVariable String serviceId) {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.getSandboxServiceLogs(serviceId));
+    }
+
+    @PostMapping("/sandbox/groups/{groupId}/stop-all")
+    @Operation(summary = "停止指定群的全部动态沙盒服务并释放该群热进程")
+    public AiApiResult<JSONObject> stopGroupSandboxRuntime(@PathVariable Long groupId) {
+        PlatformSession session = platformPort.getCurrentSession();
+        JSONObject res = harnessBridgeClient.stopGroupSandboxRuntime(groupId);
+        if (Boolean.TRUE.equals(res.getBoolean("ok")) && platformPort.isUserInGroup(groupId, session.getUserId())) {
+            int cnt = res.getIntValue("stoppedServices");
+            boolean rel = Boolean.TRUE.equals(res.getBoolean("releasedWorker"));
+            if (cnt > 0 || rel) {
+                workspaceService.sendGroupSystemTip(groupId, session.getUserId(),
+                    String.format("🛑 %s 已在管控台释放本群沙盒运行环境（停止 %d 个动态服务%s）",
+                        session.getNickName(), cnt, rel ? "，释放热进程" : ""));
+            }
+        }
+        return AiApiResult.success(res);
+    }
+
+    @DeleteMapping("/sandbox/groups/{groupId}/sandbox-file")
+    @Operation(summary = "删除指定群的单个 HTML 沙盒文件并立即下线外链")
+    public AiApiResult<JSONObject> deleteGroupSandboxFile(
+        @PathVariable Long groupId,
+        @RequestParam String path
+    ) {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.deleteGroupSandboxFile(groupId, path));
+    }
+
+    @PostMapping("/sandbox/groups/{groupId}/clear-sandbox")
+    @Operation(summary = "下线并清空指定群的全部 HTML 沙盒预览文件")
+    public AiApiResult<JSONObject> clearGroupSandboxHtml(@PathVariable Long groupId) {
+        platformPort.getCurrentSession();
+        return AiApiResult.success(harnessBridgeClient.clearGroupSandboxHtml(groupId));
+    }
+
+    @PostMapping("/sandbox/groups/{groupId}/purge")
+    @Operation(summary = "彻底清空废弃群的工作区、HTML 沙盒、热进程、动态服务及公共上下文")
+    public AiApiResult<JSONObject> purgeGroupSandboxSpace(@PathVariable Long groupId) {
+        platformPort.getCurrentSession();
+        JSONObject res = harnessBridgeClient.purgeGroupSandboxSpace(groupId);
+        sharedContextService.resetSharedContext(groupId);
+        return AiApiResult.success(res);
+    }
+
+    private void enrichGroupMeta(JSONArray arr) {
+        if (arr == null || arr.isEmpty()) return;
+        for (int i = 0; i < arr.size(); i++) {
+            JSONObject obj = arr.getJSONObject(i);
+            if (obj == null) continue;
+            Long gid = obj.getLong("groupId");
+            if (gid == null) continue;
+            PlatformGroup g = platformPort.findGroupById(gid);
+            if (g != null) {
+                obj.put("groupName", g.getName());
+                obj.put("groupDissolved", Boolean.TRUE.equals(g.getDissolve()));
+            } else {
+                obj.put("groupName", "未知/已删除群 #" + gid);
+                obj.put("groupDissolved", true);
+            }
+        }
     }
 
     @PutMapping("/group/{groupId}/workspace")

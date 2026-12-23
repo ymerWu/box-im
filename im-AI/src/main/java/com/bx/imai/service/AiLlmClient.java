@@ -217,7 +217,8 @@ public class AiLlmClient {
         promptSb.append("工作区沙盒规范：\n");
         promptSb.append("- 仅允许读写当前群工作区目录（群上传文件已同步到 `files/`，普通产物放 `outputs/`）。\n");
         if (!Boolean.FALSE.equals(ws.getAllowHtmlSandbox())) {
-            promptSb.append("- 如需生成 HTML 网页、交互原型、报表或可视化图表页面，请将完整 HTML 写入 `sandbox/` 目录（如 `sandbox/report.html`），系统会自动发布到隔离沙盒预览链接。\n");
+            promptSb.append("- 如需生成纯前端 HTML 网页、交互原型、报表或可视化图表页面，请将完整 HTML 写入 `sandbox/` 目录（如 `sandbox/report.html`），系统会自动发布到隔离沙盒预览链接。\n");
+            promptSb.append("- 如需启动动态后端服务（Node.js / Python Web 或 API 演示服务），禁止直接用 `nohup`/`&` 起野生进程，必须使用内置托管命令 `sandbox-service start --name <英文短名> --cmd \"node sandbox/server.js\"`（服务监听 `127.0.0.1` 与环境变量 `PORT`，前端调接口用相对路径 `./api/...`），系统会返回公网托管访问地址并接入 IM 管控台支持一键关闭与空闲自动休眠。\n");
         }
         if (includeWorkspaceSnapshot) {
             List<AiTask> openTasks = workspaceService.listGroupTasks(group.getId(), "all").stream()
@@ -338,6 +339,16 @@ public class AiLlmClient {
                 long fSize = sf.getLongValue("size");
                 sandboxBlock.append(String.format("- [%s](%s)（%s · 独立 CSP 沙盒安全预览）\n",
                     fName, fUrl, attachmentService.formatFileSize(fSize)));
+            }
+        }
+        JSONArray runningServices = res.getJSONArray("runningServices");
+        if (runningServices != null && !runningServices.isEmpty()) {
+            sandboxBlock.append("\n\n---\n### 🚀 托管动态后端服务（受 IM 管控台监管 · 支持一键关闭与自动休眠）\n");
+            for (int i = 0; i < runningServices.size(); i++) {
+                JSONObject sv = runningServices.getJSONObject(i);
+                sandboxBlock.append(String.format("- [%s](%s)（端口 %d · 内存 %dMB · 空闲 %d 分钟自动休眠 · 群内发 `/sandbox stop` 可立即关闭）\n",
+                    sv.getString("name"), sv.getString("previewUrl"),
+                    sv.getIntValue("port"), sv.getIntValue("rssMb"), sv.getIntValue("ttlMinutes")));
             }
         }
 

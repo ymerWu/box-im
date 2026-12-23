@@ -78,6 +78,9 @@
       </div>
     </div>
 
+    <!-- 0.5 全局沙盒空间与动态后端服务管控台 -->
+    <AiSandboxConsole ref="sandboxConsoleRef" />
+
     <!-- 1. 独立大模型服务商（每家一个独立直连对话 AI） -->
     <div class="form-section">
       <div class="section-head">
@@ -432,6 +435,7 @@ import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Collection, Cpu, MagicStick, Monitor } from '@element-plus/icons-vue';
+import AiSandboxConsole from '@/components/setting/AiSandboxConsole.vue';
 import {
   addAiKnowledge,
   createAiProvider,
@@ -462,6 +466,7 @@ import {
 } from '@/utils/aiChat';
 
 const router = useRouter();
+const sandboxConsoleRef = ref<InstanceType<typeof AiSandboxConsole>>();
 const loading = ref(false);
 const providers = ref<AiProviderVO[]>([]);
 const bots = ref<AiBotVO[]>([]);
@@ -600,6 +605,7 @@ const init = async () => {
   try {
     await refreshAll();
     void onCheckHarnessHealth(false);
+    void sandboxConsoleRef.value?.refresh();
   } finally {
     loading.value = false;
   }

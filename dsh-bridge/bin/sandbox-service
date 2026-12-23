@@ -1,0 +1,165 @@
+#!/opt/node24/bin/node
+import http from 'node:http';
+
+const BRIDGE_HOST = process.env.BOXIM_BRIDGE_HOST || '127.0.0.1';
+const BRIDGE_PORT = Number(process.env.BOXIM_BRIDGE_PORT || 8899);
+const GROUP_ID = process.env.BOXIM_GROUP_ID || '';
+const SVC_TICKET = process.env.BOXIM_GROUP_TICKET || process.env.BOXIM_SVC_TOKEN || '';
+
+function printHelp() {
+  console.log(`Box-IM 群沙盒动态服务托管工具 (sandbox-service)
+用法:
+  sandbox-service start --name <服务名> --cmd "<启动命令>" [--ttl <空闲自动休眠分钟>]
+  sandbox-service list
+  sandbox-service stop --name <服务名>
+  sandbox-service logs --name <服务名>
+
+示例:
+  sandbox-service start --name demo-api --cmd "node sandbox/server.js"
+  sandbox-service start --name py-app --cmd "python3 sandbox/app.py" --ttl 30
+说明:
+  - 你的服务必须监听环境变量 PORT（HOST=127.0.0.1），启动后将自动分配隔离公网预览链接。
+  - 所有启动的服务均受 IM 端「沙盒空间管控台」监控，支持一键关停与空闲自动休眠。`);
+}
+
+function parseArgs(argv) {
+  const args = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        args[k] = next;
+        i++;
+      } else {
+        args[k] = true;
+      }
+    } else {
+      positional.push(a);
+    }
+  }
+  return { cmd: positional[0] || '', args };
+}
+
+function callBridge(method, path, bodyObj = null) {
+  return new Promise((resolve, reject) => {
+    const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+    const headers = {
+      'X-Group-Id': GROUP_ID,
+      'X-Group-Service-Token': SVC_TICKET,
+    };
+    if (payload) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = http.request(
+      { hostname: BRIDGE_HOST, port: BRIDGE_PORT, path, method, headers, timeout: 20000 },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          try {
+            resolve({ status: res.statusCode, data: JSON.parse(text) });
+          } catch {
+            resolve({ status: res.statusCode, data: { ok: false, error: text } });
+          }
+        });
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error('连接沙盒管控桥超时'));
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function main() {
+  const { cmd, args } = parseArgs(process.argv.slice(2));
+  if (!cmd || cmd === 'help' || args.help) {
+    printHelp();
+    process.exit(0);
+  }
+  if (!GROUP_ID || !SVC_TICKET) {
+    console.error('错误：缺少群沙盒运行环境凭证 (BOXIM_GROUP_ID / BOXIM_GROUP_TICKET)');
+    process.exit(1);
+  }
+
+  if (cmd === 'start') {
+    const name = String(args.name || '').trim();
+    const runCmd = String(args.cmd || '').trim();
+    const ttlMinutes = args.ttl ? Number(args.ttl) : undefined;
+    if (!name || !runCmd) {
+      console.error('错误：请提供 --name 和 --cmd 参数');
+      process.exit(1);
+    }
+    const res = await callBridge('POST', '/api/agent/sandbox-service/start', {
+      groupId: GROUP_ID,
+      name,
+      command: runCmd,
+      ttlMinutes,
+    });
+    if (!res.data.ok) {
+      console.error('启动失败:', res.data.error || JSON.stringify(res.data));
+      if (res.data.logs) {
+        console.error('--- 服务日志 ---\n' + res.data.logs);
+      }
+      process.exit(1);
+    }
+    const svc = res.data.service;
+    console.log(JSON.stringify({
+      ok: true,
+      name: svc.name,
+      port: svc.port,
+      previewUrl: svc.previewUrl,
+      ttlMinutes: svc.ttlMinutes,
+      message: `服务已启动并托管，访问地址: ${svc.previewUrl}（空闲 ${svc.ttlMinutes} 分钟将自动休眠，也可在 IM 沙盒管控台随时关闭）`,
+    }, null, 2));
+    return;
+  }
+
+  if (cmd === 'list') {
+    const res = await callBridge('GET', `/api/agent/sandbox-service/list?groupId=${encodeURIComponent(GROUP_ID)}`);
+    console.log(JSON.stringify(res.data, null, 2));
+    return;
+  }
+
+  if (cmd === 'stop') {
+    const name = String(args.name || '').trim();
+    if (!name) {
+      console.error('错误：请提供 --name <服务名>');
+      process.exit(1);
+    }
+    const res = await callBridge('POST', '/api/agent/sandbox-service/stop', { groupId: GROUP_ID, name });
+    console.log(JSON.stringify(res.data, null, 2));
+    return;
+  }
+
+  if (cmd === 'logs') {
+    const name = String(args.name || '').trim();
+    if (!name) {
+      console.error('错误：请提供 --name <服务名>');
+      process.exit(1);
+    }
+    const res = await callBridge('GET', `/api/agent/sandbox-service/logs?groupId=${encodeURIComponent(GROUP_ID)}&name=${encodeURIComponent(name)}`);
+    if (!res.data.ok) {
+      console.error('读取日志失败:', res.data.error);
+      process.exit(1);
+    }
+    console.log(res.data.logs || '(暂无日志输出)');
+    return;
+  }
+
+  console.error('未知子命令:', cmd);
+  printHelp();
+  process.exit(1);
+}
+
+main().catch((err) => {
+  console.error('执行异常:', err?.message || err);
+  process.exit(1);
+});

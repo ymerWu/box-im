@@ -15,6 +15,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -280,6 +281,81 @@ public class AiHarnessBridgeClient {
 
     public boolean resetWorkspaceSession(Long groupId) {
         return postEmpty("/api/workspace/" + groupId + "/reset");
+    }
+
+    // ==================== 全局与单群沙盒空间及动态服务管控 ====================
+
+    public JSONObject getSandboxOverview() {
+        return sendBridgeJson("GET", "/api/sandbox/overview", null, 12);
+    }
+
+    public JSONObject updateSandboxPolicy(JSONObject policyBody) {
+        return sendBridgeJson("PUT", "/api/sandbox/policy", policyBody != null ? policyBody : new JSONObject(), 10);
+    }
+
+    public JSONObject stopAllSandboxRuntimes() {
+        return sendBridgeJson("POST", "/api/sandbox/stop-all", new JSONObject(), 15);
+    }
+
+    public JSONObject stopSandboxService(String serviceId) {
+        return sendBridgeJson("POST", "/api/sandbox/services/" + URLEncoder.encode(serviceId, StandardCharsets.UTF_8) + "/stop", new JSONObject(), 10);
+    }
+
+    public JSONObject getSandboxServiceLogs(String serviceId) {
+        return sendBridgeJson("GET", "/api/sandbox/services/" + URLEncoder.encode(serviceId, StandardCharsets.UTF_8) + "/logs", null, 10);
+    }
+
+    public JSONObject stopGroupSandboxRuntime(Long groupId) {
+        return sendBridgeJson("POST", "/api/sandbox/groups/" + groupId + "/stop-all", new JSONObject(), 12);
+    }
+
+    public JSONObject deleteGroupSandboxFile(Long groupId, String relPath) {
+        String q = "?path=" + URLEncoder.encode(StrUtil.blankToDefault(relPath, ""), StandardCharsets.UTF_8);
+        return sendBridgeJson("DELETE", "/api/sandbox/groups/" + groupId + "/sandbox-file" + q, null, 10);
+    }
+
+    public JSONObject clearGroupSandboxHtml(Long groupId) {
+        return sendBridgeJson("POST", "/api/sandbox/groups/" + groupId + "/clear-sandbox", new JSONObject(), 12);
+    }
+
+    public JSONObject purgeGroupSandboxSpace(Long groupId) {
+        return sendBridgeJson("POST", "/api/sandbox/groups/" + groupId + "/purge", new JSONObject(), 15);
+    }
+
+    private JSONObject sendBridgeJson(String method, String path, JSONObject body, int timeoutSec) {
+        String url = resolveBridgeUrl() + path;
+        try {
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
+                .uri(URI.create(url))
+                .timeout(Duration.ofSeconds(timeoutSec));
+            String token = resolveBridgeToken();
+            if (StrUtil.isNotBlank(token)) {
+                rb.header("X-Bridge-Token", token);
+            }
+            if ("GET".equals(method)) {
+                rb.GET();
+            } else if ("DELETE".equals(method)) {
+                rb.DELETE();
+            } else if ("PUT".equals(method)) {
+                rb.header("Content-Type", "application/json")
+                    .PUT(HttpRequest.BodyPublishers.ofString((body != null ? body : new JSONObject()).toJSONString()));
+            } else {
+                rb.header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString((body != null ? body : new JSONObject()).toJSONString()));
+            }
+            HttpResponse<String> resp = httpClient.send(rb.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                return JSON.parseObject(resp.body());
+            }
+            return new JSONObject()
+                .fluentPut("ok", false)
+                .fluentPut("error", "HTTP " + resp.statusCode() + ": " + StrUtil.sub(resp.body(), 0, 240));
+        } catch (Exception e) {
+            log.warn("调用沙盒管控接口 {} {} 失败: {}", method, path, e.getMessage());
+            return new JSONObject()
+                .fluentPut("ok", false)
+                .fluentPut("error", "连接沙盒管控服务失败: " + e.getMessage());
+        }
     }
 
     private boolean postEmpty(String path) {

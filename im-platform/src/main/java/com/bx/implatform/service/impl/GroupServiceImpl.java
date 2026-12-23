@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.bx.imclient.IMClient;
 import com.bx.imcommon.model.IMGroupMessage;
 import com.bx.imcommon.model.IMUserInfo;
+import com.bx.imai.service.AiGroupOrchestrator;
 import com.bx.imai.service.AiWorkspaceService;
 import com.bx.implatform.annotation.RedisLock;
 import com.bx.implatform.contant.Constant;
@@ -62,6 +63,9 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
     @Lazy
     @Autowired
     private AiWorkspaceService aiWorkspaceService;
+    @Lazy
+    @Autowired
+    private AiGroupOrchestrator aiGroupOrchestrator;
 
     @Transactional(rollbackFor = Exception.class)
     @Override
@@ -189,6 +193,8 @@ public class GroupServiceImpl extends ServiceImpl<GroupMapper, Group> implements
         redisTemplate.delete(key);
         // 推送同步消息
         this.sendDelGroupMessage(groupId, userIds);
+        // 群解散联动销毁该群所有沙盒动态服务、热进程与工作区目录
+        aiGroupOrchestrator.onGroupDissolved(groupId);
         log.info("删除群聊，群聊id:{},群聊名称:{}", group.getId(), group.getName());
     }
 
