@@ -12,7 +12,7 @@ import org.springframework.context.annotation.EnableAspectJAutoProxy;
 @Slf4j
 @EnableAspectJAutoProxy(exposeProxy = true)
 @ComponentScan(basePackages = {"com.bx"})
-@MapperScan(basePackages = {"com.bx.implatform.mapper", "com.bx.implatform.ai.mapper"})
+@MapperScan(basePackages = {"com.bx.implatform.mapper", "com.bx.imai.mapper"})
 @SpringBootApplication
 public class IMPlatformApp {
 

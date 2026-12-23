@@ -1,6 +1,7 @@
 package com.bx.implatform.exception;
 
 import cn.hutool.json.JSONException;
+import com.bx.imai.port.AiHostException;
 import com.bx.implatform.enums.ResultCode;
 import com.bx.implatform.result.Result;
 import com.bx.implatform.result.ResultUtils;
@@ -33,6 +34,10 @@ public class GlobalExceptionHandler {
             if(!ex.getCode().equals(ResultCode.INVALID_TOKEN.getCode())){
                 log.error("全局异常捕获:msg:{},log:{},{}", ex.getMessage(), e);
             }
+            return ResultUtils.error(ex.getCode(), ex.getMessage());
+        } else if (e instanceof AiHostException) {
+            AiHostException ex = (AiHostException) e;
+            log.warn("im-AI 业务异常: code={}, msg={}", ex.getCode(), ex.getMessage());
             return ResultUtils.error(ex.getCode(), ex.getMessage());
         } else if (e instanceof UndeclaredThrowableException) {
             GlobalException ex = (GlobalException) e.getCause();

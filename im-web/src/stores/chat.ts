@@ -14,10 +14,35 @@ import { previewContent } from '@/utils/messageUtil';
 import nextSnowflakeId from '@/utils/snowflake';
 import type { ChatInfo, ChatMessage, Conversation } from '@/types';
 
+export interface AiProgressStep {
+  id: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+}
+
+export interface AiProgressItem {
+  runId: string;
+  botUserId: number;
+  botName: string;
+  model?: string;
+  driver?: string;
+  stage: 'preparing' | 'thinking' | 'tool' | 'streaming' | 'done' | string;
+  statusText?: string;
+  startedAt: number;
+  elapsedMs?: number;
+  hopIndex?: number;
+  maxHops?: number;
+  thinking?: string;
+  preview?: string;
+  steps?: AiProgressStep[];
+  updatedAt: number;
+}
+
 export const useChatStore = defineStore('chat', () => {
   const activeConversation = ref<Conversation>(); // 当前选中的会话
   const conversations = ref<Conversation[]>([]); // 全部会话列表
   const conversationMap = ref(new Map<string, Conversation>()); // 全部会话map
+  const aiProgressMap = ref<Record<string, AiProgressItem[]>>({}); // 纯内存实时 AI 思考进度（绝不落库，完成后自动清除不留痕迹）
   const loading = ref(true); // 是否正在加载离线消息
   const loadingMessage = ref(false); // 是否正在从本地数据库拉取消息
   const messages = ref<ChatMessage[]>([]); // 当前会话展示的消息列表
@@ -770,6 +795,54 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
+  const upsertAiProgress = (convKey: string, payload: Omit<AiProgressItem, 'updatedAt'>) => {
+    const current = aiProgressMap.value[convKey] ? [...aiProgressMap.value[convKey]] : [];
+    if (payload.stage === 'done') {
+      const next = current.filter((item) => item.runId !== payload.runId && item.botUserId !== payload.botUserId);
+      if (next.length === 0) {
+        const clone = { ...aiProgressMap.value };
+        delete clone[convKey];
+        aiProgressMap.value = clone;
+      } else {
+        aiProgressMap.value = { ...aiProgressMap.value, [convKey]: next };
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const item: AiProgressItem = {
+      ...payload,
+      startedAt: payload.startedAt || now,
+      updatedAt: now
+    };
+    const idx = current.findIndex((x) => x.runId === item.runId || x.botUserId === item.botUserId);
+    if (idx >= 0) {
+      current[idx] = item;
+    } else {
+      current.push(item);
+    }
+    // 清理超 4 分钟无心跳的异常残留项
+    const alive = current.filter((x) => now - x.updatedAt < 240_000);
+    aiProgressMap.value = { ...aiProgressMap.value, [convKey]: alive };
+  };
+
+  const clearAiProgressByBot = (convKey: string, botUserId?: number) => {
+    if (!botUserId || !aiProgressMap.value[convKey]?.length) return;
+    const next = aiProgressMap.value[convKey].filter((item) => item.botUserId !== botUserId);
+    if (next.length === 0) {
+      const clone = { ...aiProgressMap.value };
+      delete clone[convKey];
+      aiProgressMap.value = clone;
+    } else {
+      aiProgressMap.value = { ...aiProgressMap.value, [convKey]: next };
+    }
+  };
+
+  const getAiProgressList = (convKey?: string): AiProgressItem[] => {
+    if (!convKey) return [];
+    return aiProgressMap.value[convKey] || [];
+  };
+
   const loadConversations = async () => {
     const list = await getDB().loadAllConversations();
     init(list ?? []);
@@ -779,6 +852,7 @@ export const useChatStore = defineStore('chat', () => {
     activeConversation,
     conversations,
     conversationMap,
+    aiProgressMap,
     loading,
     loadingMessage,
     messages,
@@ -789,6 +863,9 @@ export const useChatStore = defineStore('chat', () => {
     minSeqNo,
     maxSeqNo,
     pendingLocateMessage,
+    upsertAiProgress,
+    clearAiProgressByBot,
+    getAiProgressList,
     init,
     append,
     setActive,

@@ -17,6 +17,11 @@
             <version>4.0.0</version>
         </dependency>
         <dependency>
+            <groupId>com.bx</groupId>
+            <artifactId>im-AI</artifactId>
+            <version>4.0.0</version>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
         </dependency>
@@ -99,12 +104,6 @@
             <groupId>net.coobird</groupId>
             <artifactId>thumbnailator</artifactId>
             <version>0.4.8</version>
-        </dependency>
-        <!--PDF 正文解析（供 AI 读取聊天 PDF 附件）-->
-        <dependency>
-            <groupId>org.apache.pdfbox</groupId>
-            <artifactId>pdfbox</artifactId>
-            <version>2.0.32</version>
         </dependency>
         <dependency>
             <groupId>com.baomidou</groupId>

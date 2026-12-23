@@ -72,6 +72,12 @@
                       @atMember="onAtMember"
                       @audioStateChange="onAudioStateChange" />
                   </div>
+                  <!-- AI 实时思考过程、工具轨迹与流式预览气泡（回复完成后自动移除，不留痕迹） -->
+                  <ChatAiProgressItem
+                    v-for="prog in aiProgressList"
+                    :key="prog.runId || prog.botUserId"
+                    :item="prog"
+                    :group-id="isGroup ? group?.id : undefined" />
                 </div>
               </div>
             </el-main>
@@ -200,6 +206,7 @@ import {
   type ThinkingEffortValue
 } from '@/utils/aiChat';
 import ChatMessageItem from '@/components/chat/ChatMessageItem.vue';
+import ChatAiProgressItem from '@/components/chat/ChatAiProgressItem.vue';
 import ChatInput, { type ChatInputSubmitItem } from '@/components/chat/ChatInput.vue';
 import ChatEmotion from '@/components/chat/ChatEmotion.vue';
 import ChatGroupSide from '@/components/chat/ChatGroupSide.vue';
@@ -269,6 +276,7 @@ const reqQueue = ref<
 >([]);
 
 const mine = computed(() => userStore.userInfo);
+const aiProgressList = computed(() => chatStore.getAiProgressList(props.conversation.key));
 const isPrivate = computed(() => props.conversation.type == CONVERSATION_TYPE.PRIVATE);
 const isGroup = computed(() => props.conversation.type == CONVERSATION_TYPE.GROUP);
 const group = computed(() => (isGroup.value ? groupStore.findGroup(props.conversation.targetId) : undefined));
@@ -1044,6 +1052,17 @@ const initConversation = async () => {
   // 消息已读
   await readedMessage();
 };
+
+watch(
+  () => aiProgressList.value,
+  async (list) => {
+    if (list.length > 0 && chatStore.isInBottom) {
+      await nextTick();
+      await scrollToBottom();
+    }
+  },
+  { deep: true }
+);
 
 watch(
   () => props.conversation.key,

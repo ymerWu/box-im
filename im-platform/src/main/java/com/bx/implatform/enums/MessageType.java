@@ -30,6 +30,7 @@ public enum MessageType {
     TIP_TIME(20,"时间提示"),
     TIP_TEXT(21,"文字提示"),
     LOADING(30,"加载中标记"),
+    AI_PROGRESS(31,"AI 实时思考进度"),
     ACT_RT_VOICE(40,"语音通话"),
     ACT_RT_VIDEO(41,"视频通话"),
     GROUP_BANNED(51,"群聊封禁"),

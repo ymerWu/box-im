@@ -16,6 +16,7 @@
 
     <modules>
         <module>im-platform</module>
+        <module>im-AI</module>
         <module>im-server</module>
         <module>im-common</module>
         <module>im-client</module>

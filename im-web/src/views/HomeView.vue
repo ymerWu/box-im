@@ -474,6 +474,16 @@ const handlePrivateMessage = async (m: ChatMessage) => {
   const friendId = m.selfSend ? m.recvId! : m.sendId!;
   // 会话信息
   const convKey = getDB().buildConversationKey(CONVERSATION_TYPE.PRIVATE, friendId);
+  // AI 实时思考/工具/流式进度（纯内存渲染，绝不落库，完成后自动清除不留痕迹）
+  if (m.type == MESSAGE_TYPE.AI_PROGRESS) {
+    try {
+      const payload = JSON.parse(m.content as string);
+      chatStore.upsertAiProgress(convKey, payload);
+    } catch {
+      // ignore invalid payload
+    }
+    return;
+  }
   // 消息已读处理，清空已读数量
   if (m.type == MESSAGE_TYPE.READED) {
     await chatStore.resetUnreadCount(convKey);
@@ -528,6 +538,9 @@ const handlePrivateMessage = async (m: ChatMessage) => {
   }
   // 消息插入
   if (m.type != null && (isNormal(m.type) || isTip(m.type) || isAction(m.type))) {
+    if (!m.selfSend && m.type === MESSAGE_TYPE.TEXT && m.sendId) {
+      chatStore.clearAiProgressByBot(convKey, m.sendId);
+    }
     const friend = loadFriendInfo(friendId);
     await insertPrivateMessage(friend, m);
   }
@@ -538,6 +551,16 @@ const handleGroupMessage = async (m: ChatMessage) => {
   m.selfSend = m.sendId == mine.value.id;
   // 会话信息
   const convKey = getDB().buildConversationKey(CONVERSATION_TYPE.GROUP, m.groupId!);
+  // AI 实时思考/工具/流式进度（纯内存渲染，绝不落库，完成后自动清除不留痕迹）
+  if (m.type == MESSAGE_TYPE.AI_PROGRESS) {
+    try {
+      const payload = JSON.parse(m.content as string);
+      chatStore.upsertAiProgress(convKey, payload);
+    } catch {
+      // ignore invalid payload
+    }
+    return;
+  }
   // 消息已读处理
   if (m.type == MESSAGE_TYPE.READED) {
     // 我已读对方的消息，清空已读数量
@@ -591,6 +614,9 @@ const handleGroupMessage = async (m: ChatMessage) => {
   }
   // 插入群聊消息
   if (m.type != null && (isNormal(m.type) || isTip(m.type) || isAction(m.type))) {
+    if (!m.selfSend && m.type === MESSAGE_TYPE.TEXT && m.sendId) {
+      chatStore.clearAiProgressByBot(convKey, m.sendId);
+    }
     const group = loadGroupInfo(m.groupId!);
     await insertGroupMessage(group, m);
   }

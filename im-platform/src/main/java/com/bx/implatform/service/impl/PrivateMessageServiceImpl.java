@@ -13,8 +13,9 @@ import com.bx.imcommon.contant.IMConstant;
 import com.bx.imcommon.enums.IMTerminalType;
 import com.bx.imcommon.model.IMPrivateMessage;
 import com.bx.imcommon.model.IMUserInfo;
-import com.bx.implatform.ai.service.AiPrivateOrchestrator;
-import com.bx.implatform.ai.service.AiWorkspaceService;
+import com.bx.imai.service.AiPrivateOrchestrator;
+import com.bx.imai.service.AiWorkspaceService;
+import com.bx.implatform.adapter.ImPlatformAiPortAdapter;
 import com.bx.implatform.annotation.RedisLock;
 import com.bx.implatform.contant.Constant;
 import com.bx.implatform.contant.RedisKey;
@@ -113,47 +114,8 @@ public class PrivateMessageServiceImpl extends ServiceImpl<PrivateMessageMapper,
         imClient.sendPrivateMessage(sendMessage);
         log.info("发送私聊消息,发送id:{},接收id:{},内容:{}", session.getUserId(), dto.getRecvId(), dto.getContent());
         if (targetIsBot) {
-            aiPrivateOrchestrator.onPrivateMessageSent(message);
+            aiPrivateOrchestrator.onPrivateMessageSent(ImPlatformAiPortAdapter.toPlatformPrivateMsg(message));
         }
-        return vo;
-    }
-
-    @Override
-    public PrivateMessageVO sendBotPrivateMessage(Long botUserId, Long recvUserId, String content) {
-        return sendBotPrivateRaw(botUserId, recvUserId, content, MessageType.TEXT.code());
-    }
-
-    @Override
-    public PrivateMessageVO sendBotPrivateTip(Long botUserId, Long recvUserId, String tipText) {
-        return sendBotPrivateRaw(botUserId, recvUserId, tipText, MessageType.TIP_TEXT.code());
-    }
-
-    private PrivateMessageVO sendBotPrivateRaw(Long botUserId, Long recvUserId, String content, Integer msgType) {
-        PrivateMessage message = new PrivateMessage();
-        message.setLocalId(IdWorker.getIdStr());
-        message.setConvKey(ConvUtil.buildConvKey(botUserId, recvUserId));
-        message.setSendId(botUserId);
-        message.setRecvId(recvUserId);
-        message.setContent(content);
-        message.setType(msgType);
-        message.setStatus(MessageStatus.PENDING.code());
-        message.setSendTime(new Date());
-        try {
-            PrivateMessageServiceImpl proxy = (PrivateMessageServiceImpl) AopContext.currentProxy();
-            proxy.saveMessage(message);
-        } catch (IllegalStateException ex) {
-            saveMessage(message);
-        }
-
-        PrivateMessageVO vo = BeanUtils.copyProperties(message, PrivateMessageVO.class);
-        IMPrivateMessage<PrivateMessageVO> push = new IMPrivateMessage<>();
-        push.setSender(new IMUserInfo(botUserId, IMTerminalType.WEB.code()));
-        push.setRecvId(recvUserId);
-        push.setSendToSelf(false);
-        push.setSendResult(false);
-        push.setData(vo);
-        imClient.sendPrivateMessage(push);
-        log.info("AI 机器人发送私聊消息, botId:{}, recvId:{}, type:{}, len:{}", botUserId, recvUserId, msgType, content != null ? content.length() : 0);
         return vo;
     }
 
