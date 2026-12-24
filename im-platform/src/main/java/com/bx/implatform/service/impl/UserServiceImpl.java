@@ -69,8 +69,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         if (!passwordEncoder.matches(dto.getPassword(), user.getPassword())) {
             throw new GlobalException(ResultCode.PASSWOR_ERROR);
         }
-        // 清除拒绝访问标记
+        // 清除拒绝访问标记并更新最后登录时间
         redisTemplate.delete(StrUtil.join(":", IMRedisKey.IM_USER_DENIED, user.getId()));
+        this.update(Wrappers.<User>lambdaUpdate().eq(User::getId, user.getId()).set(User::getLastLoginTime, new Date()));
         // 生成token
         UserSession session = BeanUtils.copyProperties(user, UserSession.class);
         session.setUserId(user.getId());

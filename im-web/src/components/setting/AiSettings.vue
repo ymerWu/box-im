@@ -1,7 +1,17 @@
 <template>
   <div class="ai-settings" v-loading="loading">
-    <!-- 0. AI 运行驱动配置（DeepSeek Harness 工作区引擎） -->
-    <div class="form-section driver-section">
+    <!-- 普通用户只读权限提示条 -->
+    <el-alert
+      v-if="!isAdmin && !loading"
+      type="info"
+      show-icon
+      :closable="false"
+      title="当前为普通成员视角：仅系统管理员可修改全局驱动、大模型 API Key 与全服务器沙盒管控台。"
+      description="你可以直接浏览已启用的 AI 助手并点击「单独私聊」，或在群聊右上角「AI 协同」抽屉中管理自己所在群的工作区、公共上下文与动态服务。"
+      style="margin-bottom: 14px" />
+
+    <!-- 0. AI 运行驱动配置（DeepSeek Harness 工作区引擎，仅管理员可见） -->
+    <div v-if="isAdmin" class="form-section driver-section">
       <div class="section-head">
         <div>
           <h4 class="section-title">
@@ -78,8 +88,8 @@
       </div>
     </div>
 
-    <!-- 0.5 全局沙盒空间与动态后端服务管控台 -->
-    <AiSandboxConsole ref="sandboxConsoleRef" />
+    <!-- 0.5 全局沙盒空间与动态后端服务管控台（仅管理员可见） -->
+    <AiSandboxConsole v-if="isAdmin" ref="sandboxConsoleRef" />
 
     <!-- 1. 独立大模型服务商（每家一个独立直连对话 AI） -->
     <div class="form-section">
@@ -87,17 +97,19 @@
         <div>
           <h4 class="section-title">
             <el-icon><Cpu /></el-icon>
-            <span>大模型服务商（各家独立配置 · 启用后群里直接 @服务商名 对话）</span>
+            <span>{{ isAdmin ? '大模型服务商（各家独立配置 · 启用后群里直接 @服务商名 对话）' : '可用直连大模型 AI（群内直接 @ 或点击发起 1 对 1 私聊）' }}</span>
           </h4>
           <div class="section-sub">
-            每个服务商拥有独立的 API Key、模型与专属直连 AI 机器人（如 @DeepSeek、@通义千问、@Gemini），回复末尾均附真实 HTTP 溯源回执。
+            {{ isAdmin
+              ? '每个服务商拥有独立的 API Key、模型与专属直连 AI 机器人（如 @DeepSeek、@通义千问、@Gemini），回复末尾均附真实 HTTP 溯源回执。'
+              : '以下大模型已由系统管理员接入并就绪，可在任意群聊中直接 @ 对话或点击下方按钮开启单独私聊。' }}
           </div>
         </div>
-        <el-button type="primary" size="small" @click="openNewProvider">+ 新增自定义模型 AI</el-button>
+        <el-button v-if="isAdmin" type="primary" size="small" @click="openNewProvider">+ 新增自定义模型 AI</el-button>
       </div>
 
       <div class="provider-grid">
-        <div v-for="p in providers" :key="p.id" class="provider-card" :class="{ ready: p.ready, 'is-default': p.isDefault }">
+        <div v-for="p in displayProviders" :key="p.id" class="provider-card" :class="{ ready: p.ready, 'is-default': p.isDefault }">
           <div class="provider-head">
             <div class="provider-title">
               <strong class="provider-name">@{{ p.name }}</strong>
@@ -107,6 +119,7 @@
               <el-tag v-else size="small" type="info" effect="plain">未启用</el-tag>
             </div>
             <el-switch
+              v-if="isAdmin"
               :model-value="p.enabled"
               size="small"
               :loading="togglingProviderId === p.id"
@@ -131,21 +144,23 @@
               <span><span class="meta-k">思考强度：</span><el-tag size="small" effect="plain" type="info">{{ formatThinkingEffort(p.thinkingEffort) }}</el-tag></span>
               <span><span class="meta-k">私聊条数：</span><el-tag size="small" effect="plain" type="info">{{ formatContextWindow(p.contextWindow) }}</el-tag></span>
             </div>
-            <div class="ellipsis" :title="p.baseUrl"><span class="meta-k">接口：</span>{{ p.baseUrl }}</div>
-            <div>
-              <span class="meta-k">密钥：</span>
-              <span v-if="p.hasApiKey" class="key-ok">{{ p.apiKeyMasked }}</span>
-              <span v-else class="key-empty">未填写</span>
-            </div>
+            <template v-if="isAdmin">
+              <div class="ellipsis" :title="p.baseUrl"><span class="meta-k">接口：</span>{{ p.baseUrl }}</div>
+              <div>
+                <span class="meta-k">密钥：</span>
+                <span v-if="p.hasApiKey" class="key-ok">{{ p.apiKeyMasked }}</span>
+                <span v-else class="key-empty">未填写</span>
+              </div>
+            </template>
           </div>
 
-          <div v-if="p.lastTestOk !== null && p.lastTestOk !== undefined" class="provider-test-bar" :class="p.lastTestOk ? 'ok' : 'fail'">
+          <div v-if="isAdmin && p.lastTestOk !== null && p.lastTestOk !== undefined" class="provider-test-bar" :class="p.lastTestOk ? 'ok' : 'fail'">
             <span>{{ p.lastTestOk ? '✅ 实测连通：' : '❌ 实测失败：' }}{{ p.lastTestMsg }}</span>
           </div>
 
           <div class="provider-actions">
-            <el-button size="small" type="primary" plain @click="openEditProvider(p)">配置</el-button>
-            <el-button size="small" type="success" plain :loading="testingProviderId === p.id" @click="onQuickTestProvider(p)">测试连通</el-button>
+            <el-button v-if="isAdmin" size="small" type="primary" plain @click="openEditProvider(p)">配置</el-button>
+            <el-button v-if="isAdmin" size="small" type="success" plain :loading="testingProviderId === p.id" @click="onQuickTestProvider(p)">测试连通</el-button>
             <el-button
               v-if="p.enabled && p.botId"
               size="small"
@@ -154,11 +169,12 @@
               @click="onStartPrivateChat(p.botId)">
               单独私聊
             </el-button>
-            <el-button v-if="!p.isDefault && p.ready" size="small" plain @click="onSetDefaultProvider(p)">设为默认</el-button>
-            <el-button v-if="!p.builtin" size="small" type="danger" link @click="onDeleteProvider(p)">删除</el-button>
+            <el-button v-if="isAdmin && !p.isDefault && p.ready" size="small" plain @click="onSetDefaultProvider(p)">设为默认</el-button>
+            <el-button v-if="isAdmin && !p.builtin" size="small" type="danger" link @click="onDeleteProvider(p)">删除</el-button>
           </div>
         </div>
       </div>
+      <el-empty v-if="!displayProviders.length" description="暂未启用任何直连大模型服务商" :image-size="60" />
     </div>
 
     <!-- 2. 默认协作角色与通用参数 -->
@@ -167,13 +183,13 @@
         <div>
           <h4 class="section-title">
             <el-icon><MagicStick /></el-icon>
-            <span>默认协作角色（支持为每个角色指定绑定不同服务商）</span>
+            <span>{{ isAdmin ? '默认协作角色（支持为每个角色指定绑定不同服务商）' : '群聊协作角色 AI' }}</span>
           </h4>
           <div class="section-sub">角色负责总结待办、改群公告、查知识库等协作任务；未绑定特定服务商时跟随上方「默认引擎」。</div>
         </div>
       </div>
 
-      <div class="global-bar">
+      <div v-if="isAdmin" class="global-bar">
         <div class="global-item">
           <span>协作角色引擎：</span>
           <el-radio-group v-model="globalForm.mode" size="small" @change="onSaveGlobal">
@@ -202,7 +218,7 @@
               </el-tag>
             </div>
             <div class="bot-actions">
-              <el-switch v-model="bot.enabled" size="small" @change="onToggleBotEnabled(bot)" />
+              <el-switch v-if="isAdmin" v-model="bot.enabled" size="small" @change="onToggleBotEnabled(bot)" />
               <el-button
                 v-if="bot.enabled"
                 link
@@ -212,11 +228,11 @@
                 @click="onStartPrivateChat(bot.id)">
                 私聊
               </el-button>
-              <el-button link type="primary" size="small" @click="openEditBot(bot)">编辑</el-button>
+              <el-button v-if="isAdmin" link type="primary" size="small" @click="openEditBot(bot)">编辑</el-button>
             </div>
           </div>
           <div class="bot-desc">{{ bot.description }}</div>
-          <div class="bot-bind-row">
+          <div v-if="isAdmin" class="bot-bind-row">
             <span class="meta-k">绑定服务商：</span>
             <el-select
               :model-value="bot.providerCode || ''"
@@ -242,7 +258,7 @@
           <el-icon><Collection /></el-icon>
           <span>全团队共享知识库（协作角色回答时自动检索）</span>
         </h4>
-        <el-button type="primary" plain size="small" @click="kbDialogVisible = true">+ 新增知识条目</el-button>
+        <el-button v-if="isAdmin" type="primary" plain size="small" @click="kbDialogVisible = true">+ 新增知识条目</el-button>
       </div>
       <div v-if="knowledgeList.length" class="kb-list">
         <div v-for="kb in knowledgeList" :key="kb.id" class="kb-item">
@@ -251,7 +267,7 @@
               <strong>{{ kb.title }}</strong>
               <el-tag size="small" type="info">{{ kb.category }}</el-tag>
             </div>
-            <el-button link type="danger" size="small" @click="onDeleteKb(kb.id)">删除</el-button>
+            <el-button v-if="isAdmin" link type="danger" size="small" @click="onDeleteKb(kb.id)">删除</el-button>
           </div>
           <div class="kb-content">{{ kb.content }}</div>
           <div v-if="kb.tags" class="kb-tags">关键词：{{ kb.tags }}</div>
@@ -468,6 +484,7 @@ import {
 const router = useRouter();
 const sandboxConsoleRef = ref<InstanceType<typeof AiSandboxConsole>>();
 const loading = ref(false);
+const isAdmin = ref(false);
 const providers = ref<AiProviderVO[]>([]);
 const bots = ref<AiBotVO[]>([]);
 const knowledgeList = ref<AiKnowledgeVO[]>([]);
@@ -489,7 +506,8 @@ const globalForm = reactive({
   hasHarnessBridgeToken: false
 });
 
-const roleBots = computed(() => bots.value.filter((b) => b.botType !== 'provider'));
+const displayProviders = computed(() => (isAdmin.value ? providers.value : providers.value.filter((p) => p.enabled)));
+const roleBots = computed(() => bots.value.filter((b) => b.botType !== 'provider' && (isAdmin.value || b.enabled)));
 
 // 服务商编辑弹窗状态
 const providerDialogVisible = ref(false);
@@ -545,6 +563,7 @@ const refreshAll = async () => {
     listAiBots(),
     listAiKnowledge()
   ]);
+  isAdmin.value = Boolean(cfg.isAdmin);
   globalForm.mode = cfg.mode;
   globalForm.contextWindow = cfg.contextWindow ?? 20;
   globalForm.autoJoinNewGroup = cfg.autoJoinNewGroup;
@@ -604,8 +623,10 @@ const init = async () => {
   loading.value = true;
   try {
     await refreshAll();
-    void onCheckHarnessHealth(false);
-    void sandboxConsoleRef.value?.refresh();
+    if (isAdmin.value) {
+      void onCheckHarnessHealth(false);
+      setTimeout(() => void sandboxConsoleRef.value?.refresh(), 0);
+    }
   } finally {
     loading.value = false;
   }

@@ -22,6 +22,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.List;
@@ -297,8 +298,30 @@ public class AiHarnessBridgeClient {
         return sendBridgeJson("POST", "/api/sandbox/stop-all", new JSONObject(), 15);
     }
 
+    public boolean verifyInternalBridgeToken(String providedToken) {
+        String expected = resolveBridgeToken();
+        if (StrUtil.isBlank(expected)) {
+            return true;
+        }
+        if (StrUtil.isBlank(providedToken)) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+            expected.getBytes(StandardCharsets.UTF_8),
+            providedToken.trim().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
     public JSONObject stopSandboxService(String serviceId) {
         return sendBridgeJson("POST", "/api/sandbox/services/" + URLEncoder.encode(serviceId, StandardCharsets.UTF_8) + "/stop", new JSONObject(), 10);
+    }
+
+    public JSONObject restartSandboxService(String serviceId) {
+        return sendBridgeJson("POST", "/api/sandbox/services/" + URLEncoder.encode(serviceId, StandardCharsets.UTF_8) + "/restart", new JSONObject(), 20);
+    }
+
+    public JSONObject deleteSandboxServiceCatalog(String serviceId) {
+        return sendBridgeJson("DELETE", "/api/sandbox/services/" + URLEncoder.encode(serviceId, StandardCharsets.UTF_8), null, 10);
     }
 
     public JSONObject getSandboxServiceLogs(String serviceId) {

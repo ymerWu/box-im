@@ -48,6 +48,7 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
         try {
             ensureTablesAndColumns();
             ensureDefaultConfig();
+            ensureDefaultAdminUser();
             ensureDefaultRoleBots();
             ensureDefaultProvidersAndMigrateLegacy();
             ensureProviderDirectBots();
@@ -73,6 +74,7 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
                 `default_driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness',
                 `harness_bridge_url` VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:8899',
                 `harness_bridge_token` VARCHAR(128) NOT NULL DEFAULT '',
+                `admin_user_ids` VARCHAR(512) NOT NULL DEFAULT '',
                 `updated_time` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             """);
@@ -80,6 +82,7 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
         ensureColumn("im_ai_config", "default_driver_type", "ALTER TABLE `im_ai_config` ADD COLUMN `default_driver_type` VARCHAR(24) NOT NULL DEFAULT 'harness' AFTER `auto_join_new_group`");
         ensureColumn("im_ai_config", "harness_bridge_url", "ALTER TABLE `im_ai_config` ADD COLUMN `harness_bridge_url` VARCHAR(255) NOT NULL DEFAULT 'http://127.0.0.1:8899' AFTER `default_driver_type`");
         ensureColumn("im_ai_config", "harness_bridge_token", "ALTER TABLE `im_ai_config` ADD COLUMN `harness_bridge_token` VARCHAR(128) NOT NULL DEFAULT '' AFTER `harness_bridge_url`");
+        ensureColumn("im_ai_config", "admin_user_ids", "ALTER TABLE `im_ai_config` ADD COLUMN `admin_user_ids` VARCHAR(512) NOT NULL DEFAULT '' AFTER `harness_bridge_token`");
 
         jdbcTemplate.execute("""
             CREATE TABLE IF NOT EXISTS `im_ai_bot` (
@@ -236,8 +239,33 @@ public class AiBotBootstrapRunner implements ApplicationRunner {
             cfg.setTemperature(0.4);
             cfg.setContextWindow(20);
             cfg.setAutoJoinNewGroup(true);
+            cfg.setAdminUserIds("");
             cfg.setUpdatedTime(new Date());
             aiConfigMapper.insert(cfg);
+        }
+    }
+
+    /**
+     * 若尚未配置任何系统管理员，优先将主账号 wxm 设为初始管理员；若无 wxm 则兜底最早注册的非 AI 真实用户。
+     */
+    private void ensureDefaultAdminUser() {
+        AiConfig cfg = aiConfigMapper.selectById(1L);
+        if (cfg == null) {
+            return;
+        }
+        if (StrUtil.isNotBlank(cfg.getAdminUserIds())) {
+            return;
+        }
+        PlatformUser initialAdmin = platformPort.findUserByUserName("wxm");
+        if (initialAdmin == null) {
+            initialAdmin = platformPort.findFirstHumanUser();
+        }
+        if (initialAdmin != null && initialAdmin.getId() != null) {
+            cfg.setAdminUserIds(String.valueOf(initialAdmin.getId()));
+            cfg.setUpdatedTime(new Date());
+            aiConfigMapper.updateById(cfg);
+            log.info("已自动初始化系统管理员: id={}, userName={}, nickName={}",
+                initialAdmin.getId(), initialAdmin.getUserName(), initialAdmin.getNickName());
         }
     }
 

@@ -1,6 +1,9 @@
 import request from '@/utils/request';
 import type { FriendVO } from '@/api/friend/types';
 import type {
+  AiAdminGroupVO,
+  AiAdminOverviewVO,
+  AiAdminUserVO,
   AiBotUpdateDTO,
   AiBotVO,
   AiCompactionResultVO,
@@ -110,6 +113,51 @@ export const stopAiSandboxService = (serviceId: string) =>
   request<{ ok: boolean; stopped: boolean }>({
     url: `/ai/sandbox/services/${encodeURIComponent(serviceId)}/stop`,
     method: 'post'
+  });
+
+export const restartAiSandboxService = (serviceId: string) =>
+  request<{ ok: boolean; service?: AiSandboxServiceVO; error?: string; logs?: string }>({
+    url: `/ai/sandbox/services/${encodeURIComponent(serviceId)}/restart`,
+    method: 'post'
+  });
+
+export const deleteAiSandboxService = (serviceId: string) =>
+  request<{ ok: boolean; deleted: boolean }>({
+    url: `/ai/sandbox/services/${encodeURIComponent(serviceId)}`,
+    method: 'delete'
+  });
+
+export const getAiAdminOverview = () =>
+  request<AiAdminOverviewVO>({
+    url: '/ai/admin/overview',
+    method: 'get'
+  });
+
+export const listAiAdminUsers = (keyword = '') =>
+  request<AiAdminUserVO[]>({
+    url: '/ai/admin/users',
+    method: 'get',
+    params: keyword ? { keyword } : undefined
+  });
+
+export const setAiAdminUserRole = (userId: number, isAdmin: boolean) =>
+  request<number[]>({
+    url: `/ai/admin/users/${userId}/admin`,
+    method: 'put',
+    data: { isAdmin }
+  });
+
+export const setAiAdminUserBan = (userId: number, banned: boolean, reason = '') =>
+  request<void>({
+    url: `/ai/admin/users/${userId}/ban`,
+    method: 'put',
+    data: { banned, reason }
+  });
+
+export const listAiAdminGroups = () =>
+  request<AiAdminGroupVO[]>({
+    url: '/ai/admin/groups',
+    method: 'get'
   });
 
 export const getAiSandboxServiceLogs = (serviceId: string) =>

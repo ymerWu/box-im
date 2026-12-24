@@ -11,6 +11,7 @@ export interface AiConfigVO {
   defaultDriverType?: 'harness' | 'api';
   harnessBridgeUrl?: string;
   hasHarnessBridgeToken?: boolean;
+  isAdmin?: boolean;
 }
 
 export interface AiConfigUpdateDTO {
@@ -241,6 +242,21 @@ export interface AiSandboxSpaceVO {
   staleDays: number;
 }
 
+export interface AiSandboxStoppedServiceVO {
+  id: string;
+  groupId: number;
+  groupName?: string;
+  groupDissolved?: boolean;
+  name: string;
+  command: string;
+  ttlMinutes: number;
+  previewUrl?: string;
+  status: 'stopped' | string;
+  lastStoppedReason?: string;
+  lastStoppedAt?: string | null;
+  updatedAt?: string;
+}
+
 export interface AiSandboxStoppedEventVO {
   id: string;
   groupId: number;
@@ -257,6 +273,7 @@ export interface AiSandboxOverviewVO {
   host?: AiSandboxHostVO;
   policy?: AiSandboxPolicyVO;
   services?: AiSandboxServiceVO[];
+  stoppedServices?: AiSandboxStoppedServiceVO[];
   warmWorkers?: AiSandboxWarmWorkerVO[];
   spaces?: AiSandboxSpaceVO[];
   recentStopped?: AiSandboxStoppedEventVO[];
@@ -267,7 +284,47 @@ export interface AiGroupWorkspaceDetailVO {
   workspaceFiles: AiWorkspaceFileVO[];
   sandboxFiles: AiWorkspaceFileVO[];
   services?: AiSandboxServiceVO[];
+  stoppedServices?: AiSandboxStoppedServiceVO[];
   warmWorker?: AiSandboxWarmWorkerVO | null;
+}
+
+export interface AiAdminOverviewVO {
+  totalHumanUsers: number;
+  onlineHumanUsers: number;
+  todayNewUsers: number;
+  last7DaysNewUsers: number;
+  bannedUsers: number;
+  totalBots: number;
+  activeGroups: number;
+  dissolvedGroups: number;
+  totalGroupMessages: number;
+  totalPrivateMessages: number;
+}
+
+export interface AiAdminUserVO {
+  id: number;
+  userName: string;
+  nickName: string;
+  headImage?: string;
+  type?: number;
+  isBanned: boolean;
+  reason?: string;
+  lastLoginTime?: string | null;
+  createdTime?: string | null;
+  online: boolean;
+  isAdmin: boolean;
+}
+
+export interface AiAdminGroupVO {
+  id: number;
+  name: string;
+  ownerId: number;
+  ownerNickName: string;
+  dissolve: boolean;
+  humanMemberCount: number;
+  botMemberCount: number;
+  messageCount: number;
+  createdTime?: string | null;
 }
 
 export interface AiSharedContextEntryVO {

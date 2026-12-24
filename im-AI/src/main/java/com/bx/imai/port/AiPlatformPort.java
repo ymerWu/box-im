@@ -75,4 +75,16 @@ public interface AiPlatformPort {
     // ==================== 对象存储（MinIO / OSS 等）附件读取 ====================
 
     byte[] readStorageFileByUrl(String fileUrl);
+
+    // ==================== 管理员系统总览、用户与群聊管理 ====================
+
+    PlatformUser findFirstHumanUser();
+
+    PlatformAdminOverview getPlatformAdminOverview();
+
+    List<PlatformAdminUser> listAllHumanUsers(String keyword);
+
+    List<PlatformAdminGroup> listAllGroupsForAdmin();
+
+    void setUserBanned(Long userId, boolean banned, String reason);
 }

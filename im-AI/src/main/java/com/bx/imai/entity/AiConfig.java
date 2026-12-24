@@ -46,5 +46,10 @@ public class AiConfig {
      */
     private String harnessBridgeToken;
 
+    /**
+     * 系统管理员用户 ID 列表（英文逗号分隔，如 "23,25"）
+     */
+    private String adminUserIds;
+
     private Date updatedTime;
 }

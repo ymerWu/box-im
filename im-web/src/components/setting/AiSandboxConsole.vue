@@ -124,6 +124,50 @@
         </div>
       </div>
 
+      <!-- 2.5 已休眠 / 已停止服务（支持一键重新启动） -->
+      <div v-if="stoppedServices.length" class="sub-block">
+        <div class="sub-block-title">
+          <span>⏸️ 已休眠 / 已停止服务（{{ stoppedServices.length }} · 支持一键重新启动）</span>
+          <span class="sub-hint">策略与服务清单已持久化，休眠后随时可一键原地热唤醒</span>
+        </div>
+        <div class="svc-list">
+          <div v-for="sv in stoppedServices" :key="sv.id" class="svc-card stopped">
+            <div class="svc-main">
+              <div class="svc-title-line">
+                <strong class="svc-name">{{ sv.name }}</strong>
+                <el-tag size="small" type="info" effect="plain">已休眠</el-tag>
+                <el-tag size="small" type="info" effect="plain">群：{{ sv.groupName || `#${sv.groupId}` }}</el-tag>
+                <el-tag v-if="sv.groupDissolved" size="small" type="danger" effect="light">群已解散</el-tag>
+              </div>
+              <div class="svc-meta">
+                <span>命令：<code>{{ sv.command }}</code></span>
+                <span v-if="sv.lastStoppedReason">上次停止：{{ sv.lastStoppedReason }}</span>
+                <span v-if="sv.lastStoppedAt">{{ formatTime(sv.lastStoppedAt) }}</span>
+              </div>
+            </div>
+            <div class="svc-actions">
+              <el-button
+                v-if="!sv.groupDissolved"
+                size="small"
+                type="success"
+                plain
+                :loading="busyKey === `restart_${sv.id}`"
+                @click="onRestartService(sv)">
+                一键重启
+              </el-button>
+              <el-button
+                size="small"
+                type="danger"
+                link
+                :loading="busyKey === `del_${sv.id}`"
+                @click="onDeleteStoppedService(sv)">
+                移除记录
+              </el-button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 3. 全服务器群沙盒空间总览 -->
       <div class="sub-block">
         <div class="sub-block-title">
@@ -264,15 +308,17 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { DataBoard } from '@element-plus/icons-vue';
 import {
   clearGroupAiSandboxHtml,
+  deleteAiSandboxService,
   getAiSandboxOverview,
   getAiSandboxServiceLogs,
   purgeGroupAiSandboxSpace,
+  restartAiSandboxService,
   stopAiSandboxService,
   stopAllAiSandboxRuntimes,
   stopGroupAiSandboxRuntime,
   updateAiSandboxPolicy
 } from '@/api/ai';
-import type { AiSandboxOverviewVO, AiSandboxServiceVO, AiSandboxSpaceVO } from '@/api/ai/types';
+import type { AiSandboxOverviewVO, AiSandboxServiceVO, AiSandboxSpaceVO, AiSandboxStoppedServiceVO } from '@/api/ai/types';
 import { formatBytes } from '@/utils/aiChat';
 
 const loading = ref(false);
@@ -298,6 +344,7 @@ const policyForm = reactive({
 });
 
 const services = computed(() => overview.value?.services || []);
+const stoppedServices = computed(() => overview.value?.stoppedServices || []);
 const warmWorkers = computed(() => overview.value?.warmWorkers || []);
 const spaces = computed(() => overview.value?.spaces || []);
 const recentStopped = computed(() => overview.value?.recentStopped || []);
@@ -377,6 +424,32 @@ const onStopService = async (svc: AiSandboxServiceVO) => {
   try {
     await stopAiSandboxService(svc.id);
     ElMessage.success(`已停止服务「${svc.name}」（端口 ${svc.port} 已释放）`);
+    await refresh();
+  } finally {
+    busyKey.value = '';
+  }
+};
+
+const onRestartService = async (sv: AiSandboxStoppedServiceVO) => {
+  busyKey.value = `restart_${sv.id}`;
+  try {
+    const res = await restartAiSandboxService(sv.id);
+    if (res.ok && res.service) {
+      ElMessage.success(`已重启服务「${sv.name}」（端口 :${res.service.port}）`);
+    } else {
+      ElMessage.error(`重启失败：${res.error || '请检查工作区文件'}`);
+    }
+    await refresh();
+  } finally {
+    busyKey.value = '';
+  }
+};
+
+const onDeleteStoppedService = async (sv: AiSandboxStoppedServiceVO) => {
+  busyKey.value = `del_${sv.id}`;
+  try {
+    await deleteAiSandboxService(sv.id);
+    ElMessage.success(`已移除「${sv.name}」的休眠记录`);
     await refresh();
   } finally {
     busyKey.value = '';
@@ -559,6 +632,11 @@ defineExpose({ refresh });
     border-radius: 9px;
     background: #ecfdf5;
     border: 1px solid #a7f3d0;
+
+    &.stopped {
+      background: #f8fafc;
+      border-color: #e2e8f0;
+    }
   }
 
   .svc-title-line,

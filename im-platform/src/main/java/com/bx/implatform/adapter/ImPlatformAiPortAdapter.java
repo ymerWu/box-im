@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.bx.imclient.IMClient;
+import com.bx.imcommon.contant.IMRedisKey;
+import com.bx.imcommon.enums.IMForceLogoutType;
 import com.bx.imcommon.enums.IMTerminalType;
 import com.bx.imcommon.model.IMGroupMessage;
 import com.bx.imcommon.model.IMPrivateMessage;
@@ -19,6 +21,7 @@ import com.bx.implatform.enums.DeleteType;
 import com.bx.implatform.enums.MessageStatus;
 import com.bx.implatform.enums.MessageType;
 import com.bx.implatform.mapper.GroupMapper;
+import com.bx.implatform.mapper.GroupMemberMapper;
 import com.bx.implatform.mapper.GroupMessageMapper;
 import com.bx.implatform.mapper.PrivateMessageMapper;
 import com.bx.implatform.mapper.UserMapper;
@@ -52,6 +55,7 @@ public class ImPlatformAiPortAdapter implements AiPlatformPort {
 
     private final UserMapper userMapper;
     private final GroupMapper groupMapper;
+    private final GroupMemberMapper groupMemberMapper;
     private final GroupMessageMapper groupMessageMapper;
     private final PrivateMessageMapper privateMessageMapper;
     private final GroupMemberService groupMemberService;
@@ -487,6 +491,188 @@ public class ImPlatformAiPortAdapter implements AiPlatformPort {
         String objectKey = fileStorageAPI.resolveObjectKey(fileUrl);
         if (StrUtil.isBlank(objectKey)) return null;
         return fileStorageAPI.getObject(objectKey);
+    }
+
+    // ==================== 管理员系统总览、用户与群聊管理 ====================
+
+    @Override
+    public PlatformUser findFirstHumanUser() {
+        LambdaQueryWrapper<User> q = Wrappers.lambdaQuery();
+        q.and(w -> w.isNull(User::getType).or().ne(User::getType, AiBotBootstrapRunner.USER_TYPE_AI_BOT))
+            .orderByAsc(User::getId)
+            .last("limit 1");
+        User u = userMapper.selectOne(q);
+        return u == null ? null : new PlatformUser(u.getId(), u.getUserName(), u.getNickName(), u.getSignature());
+    }
+
+    @Override
+    public PlatformAdminOverview getPlatformAdminOverview() {
+        List<User> allUsers = userMapper.selectList(null);
+        List<User> humans = new ArrayList<>();
+        long totalBots = 0;
+        long bannedUsers = 0;
+        long todayNew = 0;
+        long last7dNew = 0;
+
+        Calendar cal = Calendar.getInstance();
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        long todayStartMs = cal.getTimeInMillis();
+        long sevenDaysAgoMs = System.currentTimeMillis() - 7L * 24 * 3600 * 1000L;
+
+        for (User u : allUsers) {
+            if (Objects.equals(u.getType(), AiBotBootstrapRunner.USER_TYPE_AI_BOT)) {
+                totalBots++;
+                continue;
+            }
+            humans.add(u);
+            if (Boolean.TRUE.equals(u.getIsBanned())) {
+                bannedUsers++;
+            }
+            if (u.getCreatedTime() != null) {
+                long ts = u.getCreatedTime().getTime();
+                if (ts >= todayStartMs) todayNew++;
+                if (ts >= sevenDaysAgoMs) last7dNew++;
+            }
+        }
+
+        List<Long> humanIds = humans.stream().map(User::getId).collect(Collectors.toList());
+        long onlineCount = 0;
+        if (!humanIds.isEmpty()) {
+            List<Long> onlineIds = imClient.getOnlineUser(humanIds);
+            onlineCount = onlineIds != null ? onlineIds.size() : 0;
+        }
+
+        List<Group> allGroups = groupMapper.selectList(null);
+        long activeGroups = allGroups.stream().filter(g -> !Boolean.TRUE.equals(g.getDissolve())).count();
+        long dissolvedGroups = allGroups.size() - activeGroups;
+
+        Long groupMsgCount = groupMessageMapper.selectCount(null);
+        Long privateMsgCount = privateMessageMapper.selectCount(null);
+
+        PlatformAdminOverview ov = new PlatformAdminOverview();
+        ov.setTotalHumanUsers((long) humans.size());
+        ov.setOnlineHumanUsers(onlineCount);
+        ov.setTodayNewUsers(todayNew);
+        ov.setLast7DaysNewUsers(last7dNew);
+        ov.setBannedUsers(bannedUsers);
+        ov.setTotalBots(totalBots);
+        ov.setActiveGroups(activeGroups);
+        ov.setDissolvedGroups(dissolvedGroups);
+        ov.setTotalGroupMessages(groupMsgCount != null ? groupMsgCount : 0L);
+        ov.setTotalPrivateMessages(privateMsgCount != null ? privateMsgCount : 0L);
+        return ov;
+    }
+
+    @Override
+    public List<PlatformAdminUser> listAllHumanUsers(String keyword) {
+        LambdaQueryWrapper<User> q = Wrappers.lambdaQuery();
+        q.and(w -> w.isNull(User::getType).or().ne(User::getType, AiBotBootstrapRunner.USER_TYPE_AI_BOT));
+        if (StrUtil.isNotBlank(keyword)) {
+            String kw = keyword.trim();
+            q.and(w -> w.like(User::getUserName, kw).or().like(User::getNickName, kw));
+        }
+        q.orderByDesc(User::getId);
+        List<User> users = userMapper.selectList(q);
+        List<Long> ids = users.stream().map(User::getId).collect(Collectors.toList());
+        Set<Long> onlineSet = ids.isEmpty()
+            ? Collections.emptySet()
+            : new HashSet<>(Optional.ofNullable(imClient.getOnlineUser(ids)).orElse(Collections.emptyList()));
+
+        List<PlatformAdminUser> result = new ArrayList<>(users.size());
+        for (User u : users) {
+            PlatformAdminUser vo = new PlatformAdminUser();
+            vo.setId(u.getId());
+            vo.setUserName(u.getUserName());
+            vo.setNickName(u.getNickName());
+            vo.setHeadImage(u.getHeadImageThumb());
+            vo.setType(u.getType());
+            vo.setIsBanned(Boolean.TRUE.equals(u.getIsBanned()));
+            vo.setReason(StrUtil.blankToDefault(u.getReason(), ""));
+            vo.setLastLoginTime(u.getLastLoginTime());
+            vo.setCreatedTime(u.getCreatedTime());
+            vo.setOnline(onlineSet.contains(u.getId()));
+            vo.setIsAdmin(false);
+            result.add(vo);
+        }
+        return result;
+    }
+
+    @Override
+    public List<PlatformAdminGroup> listAllGroupsForAdmin() {
+        List<Group> groups = groupMapper.selectList(Wrappers.<Group>lambdaQuery().orderByDesc(Group::getId));
+        if (groups.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<User> allUsers = userMapper.selectList(null);
+        Map<Long, User> userMap = allUsers.stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+        Set<Long> botUserIds = allUsers.stream()
+            .filter(u -> Objects.equals(u.getType(), AiBotBootstrapRunner.USER_TYPE_AI_BOT))
+            .map(User::getId)
+            .collect(Collectors.toSet());
+
+        List<GroupMember> activeMembers = groupMemberMapper.selectList(
+            Wrappers.<GroupMember>lambdaQuery().eq(GroupMember::getQuit, false)
+        );
+        Map<Long, List<GroupMember>> membersByGroup = activeMembers.stream()
+            .collect(Collectors.groupingBy(GroupMember::getGroupId));
+
+        List<PlatformAdminGroup> result = new ArrayList<>(groups.size());
+        for (Group g : groups) {
+            PlatformAdminGroup vo = new PlatformAdminGroup();
+            vo.setId(g.getId());
+            vo.setName(g.getName());
+            vo.setOwnerId(g.getOwnerId());
+            User owner = g.getOwnerId() != null ? userMap.get(g.getOwnerId()) : null;
+            vo.setOwnerNickName(owner != null ? owner.getNickName() : ("#" + g.getOwnerId()));
+            vo.setDissolve(Boolean.TRUE.equals(g.getDissolve()));
+            vo.setCreatedTime(g.getCreatedTime());
+
+            List<GroupMember> gms = membersByGroup.getOrDefault(g.getId(), Collections.emptyList());
+            int humanCnt = 0;
+            int botCnt = 0;
+            for (GroupMember gm : gms) {
+                if (botUserIds.contains(gm.getUserId())) {
+                    botCnt++;
+                } else {
+                    humanCnt++;
+                }
+            }
+            vo.setHumanMemberCount(humanCnt);
+            vo.setBotMemberCount(botCnt);
+
+            Long msgCnt = groupMessageMapper.selectCount(
+                Wrappers.<GroupMessage>lambdaQuery().eq(GroupMessage::getGroupId, g.getId())
+            );
+            vo.setMessageCount(msgCnt != null ? msgCnt : 0L);
+            result.add(vo);
+        }
+        return result;
+    }
+
+    @Override
+    public void setUserBanned(Long userId, boolean banned, String reason) {
+        User u = userMapper.selectById(userId);
+        if (u == null) {
+            throw new AiHostException("目标用户不存在");
+        }
+        u.setIsBanned(banned);
+        u.setReason(banned ? StrUtil.blankToDefault(reason, "违反系统使用规范") : "");
+        userMapper.updateById(u);
+
+        String deniedKey = StrUtil.join(":", IMRedisKey.IM_USER_DENIED, userId);
+        if (banned) {
+            redisTemplate.opsForValue().set(deniedKey, IMForceLogoutType.BANNED.code());
+            try {
+                imClient.forceLogout(userId, IMForceLogoutType.BANNED.code(), u.getReason());
+            } catch (Exception e) {
+                log.warn("强制踢下线被封禁用户 {} 失败: {}", userId, e.getMessage());
+            }
+        } else {
+            redisTemplate.delete(deniedKey);
+        }
     }
 
     public static PlatformChatMessage toPlatformGroupMsg(GroupMessage m) {

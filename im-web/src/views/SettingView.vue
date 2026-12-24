@@ -33,6 +33,9 @@
         <div v-show="currentComponent === 'aiSettings'" class="tab-content">
           <AiSettings ref="aiSettingsRef" />
         </div>
+        <div v-if="isAdmin" v-show="currentComponent === 'adminConsole'" class="tab-content">
+          <AdminConsole ref="adminConsoleRef" />
+        </div>
       </div>
     </el-container>
   </el-container>
@@ -41,11 +44,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, type Component } from 'vue';
 import { useRoute } from 'vue-router';
-import { Cpu, Lock, Setting, User } from '@element-plus/icons-vue';
+import { Cpu, Lock, Odometer, Setting, User } from '@element-plus/icons-vue';
+import AdminConsole from '@/components/setting/AdminConsole.vue';
 import AiSettings from '@/components/setting/AiSettings.vue';
 import ModifyPassword from '@/components/setting/ModifyPassword.vue';
 import PersonalInfo from '@/components/setting/PersonalInfo.vue';
 import UserConfig from '@/components/setting/UserConfig.vue';
+import { getAiConfig } from '@/api/ai';
 import { useConfigStore } from '@/stores/config';
 
 interface MenuItem {
@@ -61,23 +66,32 @@ interface TabExpose {
 const route = useRoute();
 const configStore = useConfigStore();
 const currentTab = ref(0);
+const isAdmin = ref(false);
 const personalInfoRef = ref<TabExpose>();
 const userConfigRef = ref<TabExpose>();
 const modifyPasswordRef = ref<TabExpose>();
 const aiSettingsRef = ref<TabExpose>();
-const menuItems = computed<MenuItem[]>(() => [
-  { label: '个人资料', icon: User, component: 'personalInfo' },
-  { label: '通用设置', icon: Setting, component: 'userConfig' },
-  { label: '修改密码', icon: Lock, component: 'modifyPassword' },
-  { label: 'AI 助手配置', icon: Cpu, component: 'aiSettings' }
-]);
+const adminConsoleRef = ref<TabExpose>();
+const menuItems = computed<MenuItem[]>(() => {
+  const base: MenuItem[] = [
+    { label: '个人资料', icon: User, component: 'personalInfo' },
+    { label: '通用设置', icon: Setting, component: 'userConfig' },
+    { label: '修改密码', icon: Lock, component: 'modifyPassword' },
+    { label: 'AI 助手配置', icon: Cpu, component: 'aiSettings' }
+  ];
+  if (isAdmin.value) {
+    base.push({ label: '管理控制台', icon: Odometer, component: 'adminConsole' });
+  }
+  return base;
+});
 const currentTabItem = computed(() => menuItems.value[currentTab.value] || menuItems.value[0]);
 const currentComponent = computed(() => currentTabItem.value?.component || '');
 const refMap: Record<string, () => TabExpose | undefined> = {
   personalInfo: () => personalInfoRef.value,
   userConfig: () => userConfigRef.value,
   modifyPassword: () => modifyPasswordRef.value,
-  aiSettings: () => aiSettingsRef.value
+  aiSettings: () => aiSettingsRef.value,
+  adminConsole: () => adminConsoleRef.value
 };
 
 const onClickTab = () => {
@@ -91,15 +105,28 @@ const switchTab = (index: number) => {
   nextTick(() => onClickTab());
 };
 
-const init = () => {
+const init = async () => {
+  try {
+    const cfg = await getAiConfig();
+    isAdmin.value = Boolean(cfg?.isAdmin);
+  } catch {
+    isAdmin.value = false;
+  }
   const tab = route.query.tab;
   if (tab != null) {
-    currentTab.value = parseInt(String(tab), 10);
+    if (String(tab) === 'admin' && isAdmin.value) {
+      currentTab.value = 4;
+    } else {
+      const parsed = parseInt(String(tab), 10);
+      if (!Number.isNaN(parsed) && parsed >= 0 && parsed < menuItems.value.length) {
+        currentTab.value = parsed;
+      }
+    }
   }
   nextTick(() => onClickTab());
 };
 onMounted(() => {
-  init();
+  void init();
 });
 </script>
 

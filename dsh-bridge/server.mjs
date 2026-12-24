@@ -19,11 +19,14 @@ const SANDBOX_PUBLIC_ROOT = process.env.SANDBOX_PUBLIC_ROOT || '/data/dsh-sandbo
 const PUBLIC_SANDBOX_URL_PREFIX = (process.env.PUBLIC_SANDBOX_URL_PREFIX || 'http://117.72.32.151/boxim/sandbox').replace(/\/+$/, '');
 const PUBLIC_APP_URL_PREFIX = (process.env.PUBLIC_APP_URL_PREFIX || 'http://117.72.32.151/boxim/app').replace(/\/+$/, '');
 const DSH_HOME_BASE = process.env.DSH_HOME_BASE || '/home/dshrun/.dsh-groups';
+const PLATFORM_CALLBACK_URL = process.env.PLATFORM_CALLBACK_URL || 'http://127.0.0.1:8888/ai/internal/sandbox-event';
+const POLICY_STATE_FILE = path.join(WORKSPACE_ROOT, '.sandbox-policy.json');
+const SERVICE_CATALOG_FILE = path.join(WORKSPACE_ROOT, '.sandbox-services.json');
 const MAX_SANDBOX_FILE_BYTES = 10 * 1024 * 1024;
 const BWRAP_BIN = '/usr/bin/bwrap';
 const BWRAP_AVAILABLE = fs.existsSync(BWRAP_BIN);
 
-// 动态可调的全局沙盒管控策略（2C/3.9G 安全默认值）
+// 动态可调的全局沙盒管控策略（2C/3.9G 安全默认值，启动时自动从持久化文件恢复）
 const sandboxPolicy = {
   portStart: Number(process.env.SANDBOX_PORT_START || 18001),
   portEnd: Number(process.env.SANDBOX_PORT_END || 18005),
@@ -39,7 +42,96 @@ const sandboxPolicy = {
 const warmPool = new Map(); // groupId -> WorkerEntry
 const activeRuns = new Map(); // groupId -> { worker, aborted, startedAt }
 const managedServices = new Map(); // serviceId ("g<gid>_<name>") -> ServiceEntry
+const serviceCatalog = new Map(); // serviceId -> { id, groupId, name, command, ttlMinutes, previewUrl, lastStoppedReason, lastStoppedAt, updatedAt }
 const recentStoppedEvents = []; // 最近 30 条自动休眠/手动停止记录，供管控台展示
+
+function loadPersistedState() {
+  try {
+    if (fs.existsSync(POLICY_STATE_FILE)) {
+      const saved = JSON.parse(fs.readFileSync(POLICY_STATE_FILE, 'utf8'));
+      if (saved && typeof saved === 'object') {
+        if (saved.maxServices != null) sandboxPolicy.maxServices = Math.max(1, Math.min(5, Number(saved.maxServices)));
+        if (saved.defaultTtlMinutes != null) sandboxPolicy.defaultTtlMinutes = Math.max(5, Math.min(240, Number(saved.defaultTtlMinutes)));
+        if (saved.maxRuntimeMinutes != null) sandboxPolicy.maxRuntimeMinutes = Math.max(15, Math.min(480, Number(saved.maxRuntimeMinutes)));
+        if (saved.maxServiceMemMb != null) sandboxPolicy.maxServiceMemMb = Math.max(128, Math.min(512, Number(saved.maxServiceMemMb)));
+        if (saved.warmIdleMinutes != null) sandboxPolicy.warmIdleMinutes = Math.max(1, Math.min(30, Number(saved.warmIdleMinutes)));
+        console.log('[boxim-dsh-bridge] loaded persisted sandboxPolicy:', JSON.stringify(sandboxPolicy));
+      }
+    }
+  } catch (e) {
+    console.warn('[boxim-dsh-bridge] load policy failed:', e?.message);
+  }
+  try {
+    if (fs.existsSync(SERVICE_CATALOG_FILE)) {
+      const arr = JSON.parse(fs.readFileSync(SERVICE_CATALOG_FILE, 'utf8'));
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          if (item && item.id && item.groupId && item.name && item.command) {
+            serviceCatalog.set(String(item.id), {
+              ...item,
+              groupId: String(item.groupId),
+            });
+          }
+        }
+        console.log(`[boxim-dsh-bridge] loaded ${serviceCatalog.size} persisted service catalog entries`);
+      }
+    }
+  } catch (e) {
+    console.warn('[boxim-dsh-bridge] load service catalog failed:', e?.message);
+  }
+}
+
+async function savePersistedPolicy() {
+  try {
+    await fsp.mkdir(WORKSPACE_ROOT, { recursive: true });
+    const tmp = `${POLICY_STATE_FILE}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(sandboxPolicy, null, 2), { mode: 0o600 });
+    await fsp.rename(tmp, POLICY_STATE_FILE);
+  } catch (e) {
+    console.warn('[boxim-dsh-bridge] save policy failed:', e?.message);
+  }
+}
+
+async function saveServiceCatalog() {
+  try {
+    await fsp.mkdir(WORKSPACE_ROOT, { recursive: true });
+    const tmp = `${SERVICE_CATALOG_FILE}.tmp`;
+    const list = [...serviceCatalog.values()].slice(-60);
+    await fsp.writeFile(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+    await fsp.rename(tmp, SERVICE_CATALOG_FILE);
+  } catch (e) {
+    console.warn('[boxim-dsh-bridge] save service catalog failed:', e?.message);
+  }
+}
+
+function notifyPlatformSandboxEvent(eventObj) {
+  if (!PLATFORM_CALLBACK_URL) return;
+  try {
+    const u = new URL(PLATFORM_CALLBACK_URL);
+    const payload = JSON.stringify(eventObj);
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+    };
+    if (BRIDGE_TOKEN) headers['X-Bridge-Token'] = BRIDGE_TOKEN;
+    const req = http.request(
+      {
+        hostname: u.hostname,
+        port: Number(u.port || 80),
+        path: u.pathname + u.search,
+        method: 'POST',
+        headers,
+        timeout: 5000,
+      },
+      (res) => { res.resume(); }
+    );
+    req.on('error', () => {});
+    req.write(payload);
+    req.end();
+  } catch {}
+}
+
+loadPersistedState();
 
 function ensureSafeGroupId(raw) {
   const s = String(raw ?? '').trim();
@@ -440,14 +532,13 @@ function pushStoppedEvent(entry, reason) {
   }
 }
 
-async function stopManagedService(serviceId, reason = '手动停止') {
+async function stopManagedService(serviceId, reason = '手动停止', notifyGroup = false) {
   const entry = managedServices.get(serviceId);
   if (!entry) return false;
   managedServices.delete(serviceId);
   entry.status = 'stopped';
   entry.stopReason = reason;
   try {
-    // 按负 PID 杀掉整个独立进程组（彻底防止遗留子进程）
     if (entry.pid > 0) {
       try { process.kill(-entry.pid, 'SIGTERM'); } catch {}
       setTimeout(() => {
@@ -456,7 +547,23 @@ async function stopManagedService(serviceId, reason = '手动停止') {
     }
   } catch {}
   pushStoppedEvent(entry, reason);
-  console.log(`[sandbox-svc] stopped ${entry.id} (port ${entry.port}) reason=${reason}`);
+  const cat = serviceCatalog.get(serviceId);
+  if (cat) {
+    cat.lastStoppedReason = reason;
+    cat.lastStoppedAt = new Date().toISOString();
+    void saveServiceCatalog();
+  }
+  if (notifyGroup) {
+    notifyPlatformSandboxEvent({
+      event: 'auto_sleep',
+      serviceId: entry.id,
+      groupId: Number(entry.groupId),
+      name: entry.name,
+      port: entry.port,
+      reason,
+    });
+  }
+  console.log(`[sandbox-svc] stopped ${entry.id} (port ${entry.port}) reason=${reason} notifyGroup=${notifyGroup}`);
   return true;
 }
 
@@ -630,8 +737,50 @@ async function startManagedService({ groupId, name, command, ttlMinutes }) {
 
   entry.status = 'running';
   entry.lastAccessAt = Date.now();
+  const serialized = serializeService(entry);
+  serviceCatalog.set(serviceId, {
+    id: serviceId,
+    groupId: gid,
+    name: svcName,
+    command: displayCmd,
+    ttlMinutes: safeTtl,
+    previewUrl: serialized.previewUrl,
+    lastStoppedReason: '',
+    lastStoppedAt: null,
+    updatedAt: new Date().toISOString(),
+  });
+  void saveServiceCatalog();
   console.log(`[sandbox-svc] started ${entry.id} pid=${entry.pid} port=${entry.port} cmd=${entry.command}`);
-  return serializeService(entry);
+  return serialized;
+}
+
+async function restartManagedService(serviceId) {
+  const running = managedServices.get(serviceId);
+  if (running) {
+    const snap = {
+      groupId: running.groupId,
+      name: running.name,
+      command: running.command,
+      ttlMinutes: running.ttlMinutes,
+    };
+    return await startManagedService(snap);
+  }
+  const cat = serviceCatalog.get(serviceId);
+  if (!cat) {
+    throw new Error('未找到该服务的历史启动定义，无法热唤醒，请回到群里让 AI 重新启动');
+  }
+  const wsDir = getGroupWorkspaceDir(cat.groupId);
+  if (!fs.existsSync(wsDir)) {
+    serviceCatalog.delete(serviceId);
+    void saveServiceCatalog();
+    throw new Error('该群工作区已被清空，无法重启服务');
+  }
+  return await startManagedService({
+    groupId: cat.groupId,
+    name: cat.name,
+    command: cat.command,
+    ttlMinutes: cat.ttlMinutes,
+  });
 }
 
 // 统一反向代理：/boxim/app/group_<gid>/<svcName>[/<rest>] -> 127.0.0.1:<port>/<rest>
@@ -886,11 +1035,11 @@ setInterval(async () => {
     const uptimeMs = now - svc.startedAt;
     const rssMb = readProcessGroupRssMb(svc.pid);
     if (rssMb > sandboxPolicy.maxServiceMemMb) {
-      await stopManagedService(id, `内存超限 (${rssMb}MB > ${sandboxPolicy.maxServiceMemMb}MB) 自动保护停止`);
+      await stopManagedService(id, `内存超限 (${rssMb}MB > ${sandboxPolicy.maxServiceMemMb}MB) 自动保护停止`, true);
     } else if (idleMs > svc.ttlMinutes * 60 * 1000) {
-      await stopManagedService(id, `空闲超过 ${svc.ttlMinutes} 分钟自动休眠`);
+      await stopManagedService(id, `空闲超过 ${svc.ttlMinutes} 分钟自动休眠`, true);
     } else if (uptimeMs > sandboxPolicy.maxRuntimeMinutes * 60 * 1000) {
-      await stopManagedService(id, `已达单次最长运行上限 (${sandboxPolicy.maxRuntimeMinutes} 分钟) 自动停止`);
+      await stopManagedService(id, `已达单次最长运行上限 (${sandboxPolicy.maxRuntimeMinutes} 分钟) 自动停止`, true);
     }
   }
 
@@ -904,7 +1053,7 @@ setInterval(async () => {
     if (memAfterWarm.availMb < sandboxPolicy.minHostAvailMemMb && managedServices.size > 0) {
       const sorted = [...managedServices.values()].sort((a, b) => a.lastAccessAt - b.lastAccessAt);
       for (const s of sorted) {
-        await stopManagedService(s.id, `宿主机可用内存低于 ${sandboxPolicy.minHostAvailMemMb}MB，保底回收`);
+        await stopManagedService(s.id, `宿主机可用内存低于 ${sandboxPolicy.minHostAvailMemMb}MB，保底回收`, true);
         if (readHostMemory().availMb >= sandboxPolicy.minHostAvailMemMb) break;
       }
     }
@@ -1376,6 +1525,9 @@ async function listWorkspaceFiles(groupId) {
   result.services = [...managedServices.values()]
     .filter((s) => s.groupId === groupId && s.status === 'running')
     .map(serializeService);
+  result.stoppedServices = [...serviceCatalog.values()]
+    .filter((c) => c.groupId === groupId && !managedServices.has(c.id))
+    .map((c) => ({ ...c, groupId: Number(c.groupId), status: 'stopped' }));
   const w = warmPool.get(groupId);
   result.warmWorker = w && !w.disposed
     ? {
@@ -1483,6 +1635,9 @@ async function buildSandboxOverview() {
     },
     policy: { ...sandboxPolicy },
     services,
+    stoppedServices: [...serviceCatalog.values()]
+      .filter((c) => !managedServices.has(c.id) && fs.existsSync(getGroupWorkspaceDir(c.groupId)))
+      .map((c) => ({ ...c, groupId: Number(c.groupId), status: 'stopped' })),
     warmWorkers,
     spaces,
     recentStopped: recentStoppedEvents.slice(0, 15),
@@ -1550,6 +1705,14 @@ async function clearGroupSandboxHtml(groupId) {
 async function purgeGroupSpace(groupId, reason = '管理员彻底清空群沙盒空间') {
   const gid = ensureSafeGroupId(groupId);
   const runtime = await stopGroupRuntime(gid, reason);
+  let catalogChanged = false;
+  for (const [id, c] of [...serviceCatalog.entries()]) {
+    if (c.groupId === gid) {
+      serviceCatalog.delete(id);
+      catalogChanged = true;
+    }
+  }
+  if (catalogChanged) void saveServiceCatalog();
   await Promise.all([
     fsp.rm(getGroupWorkspaceDir(gid), { recursive: true, force: true }).catch(() => {}),
     fsp.rm(getGroupSandboxPublicDir(gid), { recursive: true, force: true }).catch(() => {}),
@@ -1682,6 +1845,7 @@ const server = http.createServer(async (req, res) => {
       if (body.maxRuntimeMinutes != null) sandboxPolicy.maxRuntimeMinutes = Math.max(15, Math.min(480, Number(body.maxRuntimeMinutes)));
       if (body.maxServiceMemMb != null) sandboxPolicy.maxServiceMemMb = Math.max(128, Math.min(512, Number(body.maxServiceMemMb)));
       if (body.warmIdleMinutes != null) sandboxPolicy.warmIdleMinutes = Math.max(1, Math.min(30, Number(body.warmIdleMinutes)));
+      await savePersistedPolicy();
       return sendJson(res, 200, { ok: true, policy: { ...sandboxPolicy } });
     }
 
@@ -1702,6 +1866,25 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && svcStopMatch) {
       const stopped = await stopManagedService(svcStopMatch[1], '管理员在管控台手动停止');
       return sendJson(res, 200, { ok: true, stopped });
+    }
+
+    const svcRestartMatch = pathname.match(/^\/api\/sandbox\/services\/([a-zA-Z0-9_-]+)\/restart$/);
+    if (req.method === 'POST' && svcRestartMatch) {
+      try {
+        const svc = await restartManagedService(svcRestartMatch[1]);
+        return sendJson(res, 200, { ok: true, service: svc });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: err?.message || String(err), logs: err?.logs || '' });
+      }
+    }
+
+    const svcDelMatch = pathname.match(/^\/api\/sandbox\/services\/([a-zA-Z0-9_-]+)$/);
+    if (req.method === 'DELETE' && svcDelMatch) {
+      const sid = svcDelMatch[1];
+      await stopManagedService(sid, '管理员删除服务记录');
+      const existed = serviceCatalog.delete(sid);
+      if (existed) await saveServiceCatalog();
+      return sendJson(res, 200, { ok: true, deleted: existed });
     }
 
     const svcLogsMatch = pathname.match(/^\/api\/sandbox\/services\/([a-zA-Z0-9_-]+)\/logs$/);

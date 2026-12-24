@@ -16,4 +16,5 @@ public class AiConfigVO {
     private String defaultDriverType;
     private String harnessBridgeUrl;
     private Boolean hasHarnessBridgeToken;
+    private Boolean isAdmin;
 }

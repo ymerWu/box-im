@@ -6,11 +6,7 @@ import com.bx.imai.dto.*;
 import com.bx.imai.entity.AiGroupWorkspace;
 import com.bx.imai.entity.AiKnowledge;
 import com.bx.imai.entity.AiTask;
-import com.bx.imai.port.AiApiResult;
-import com.bx.imai.port.AiPlatformPort;
-import com.bx.imai.port.PlatformFriend;
-import com.bx.imai.port.PlatformGroup;
-import com.bx.imai.port.PlatformSession;
+import com.bx.imai.port.*;
 import com.bx.imai.service.*;
 import com.bx.imai.vo.AiBotVO;
 import com.bx.imai.vo.AiConfigTestVO;
@@ -18,6 +14,7 @@ import com.bx.imai.vo.AiConfigVO;
 import com.bx.imai.vo.AiProviderVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -25,12 +22,18 @@ import org.springframework.web.bind.annotation.*;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Tag(name = "AI 群聊助手")
 @RestController
 @RequestMapping("/ai")
 @RequiredArgsConstructor
 public class AiBotController {
+
+    private static final Pattern SERVICE_ID_GROUP_PATTERN = Pattern.compile("^g(\\d+)_");
+    private static final Set<String> LOOPBACK_ADDRS = Set.of("127.0.0.1", "::1", "0:0:0:0:0:0:0:1");
 
     private final AiPlatformPort platformPort;
     private final AiWorkspaceService workspaceService;
@@ -50,12 +53,14 @@ public class AiBotController {
     @PutMapping("/config")
     @Operation(summary = "更新 AI 全局通用配置（驱动、上下文条数、建群自动入群、模式）")
     public AiApiResult<AiConfigVO> updateConfig(@RequestBody AiConfigUpdateDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(workspaceService.updateConfig(dto));
     }
 
     @PostMapping("/config/test")
     @Operation(summary = "测试默认大模型连通性")
     public AiApiResult<AiConfigTestVO> testConfig(@RequestBody(required = false) AiConfigUpdateDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(llmClient.testConnection(dto));
     }
 
@@ -79,6 +84,7 @@ public class AiBotController {
         data.put("workspaceFiles", files.getJSONArray("workspaceFiles"));
         data.put("sandboxFiles", files.getJSONArray("sandboxFiles"));
         data.put("services", files.getJSONArray("services"));
+        data.put("stoppedServices", files.getJSONArray("stoppedServices"));
         data.put("warmWorker", files.getJSONObject("warmWorker"));
         return AiApiResult.success(data);
     }
@@ -86,13 +92,14 @@ public class AiBotController {
     // ==================== 全局与单群沙盒空间及动态服务管控台 ====================
 
     @GetMapping("/sandbox/overview")
-    @Operation(summary = "获取全服务器沙盒资源水位、运行中动态服务、常驻热进程及各群空间清单")
+    @Operation(summary = "获取全服务器沙盒资源水位、运行中动态服务、已休眠服务、常驻热进程及各群空间清单（仅管理员）")
     public AiApiResult<JSONObject> getSandboxOverview() {
-        platformPort.getCurrentSession();
+        workspaceService.requireAdmin();
         JSONObject overview = harnessBridgeClient.getSandboxOverview();
         if (Boolean.TRUE.equals(overview.getBoolean("ok"))) {
             enrichGroupMeta(overview.getJSONArray("spaces"));
             enrichGroupMeta(overview.getJSONArray("services"));
+            enrichGroupMeta(overview.getJSONArray("stoppedServices"));
             enrichGroupMeta(overview.getJSONArray("warmWorkers"));
             enrichGroupMeta(overview.getJSONArray("recentStopped"));
         }
@@ -100,37 +107,62 @@ public class AiBotController {
     }
 
     @PutMapping("/sandbox/policy")
-    @Operation(summary = "更新全局动态沙盒服务并发上限、空闲自动休眠时间与内存红线策略")
+    @Operation(summary = "更新全局动态沙盒服务并发上限、空闲自动休眠时间与内存红线策略（仅管理员）")
     public AiApiResult<JSONObject> updateSandboxPolicy(@RequestBody JSONObject policy) {
-        platformPort.getCurrentSession();
+        workspaceService.requireAdmin();
         return AiApiResult.success(harnessBridgeClient.updateSandboxPolicy(policy));
     }
 
     @PostMapping("/sandbox/stop-all")
-    @Operation(summary = "全局紧急刹车：一键停止全部动态沙盒服务并释放全部常驻热进程")
+    @Operation(summary = "全局紧急刹车：一键停止全部动态沙盒服务并释放全部常驻热进程（仅管理员）")
     public AiApiResult<JSONObject> stopAllSandboxRuntimes() {
-        platformPort.getCurrentSession();
+        workspaceService.requireAdmin();
         return AiApiResult.success(harnessBridgeClient.stopAllSandboxRuntimes());
     }
 
     @PostMapping("/sandbox/services/{serviceId}/stop")
-    @Operation(summary = "停止指定动态沙盒服务并回收端口与进程组")
+    @Operation(summary = "停止指定动态沙盒服务并回收端口与进程组（管理员全服 / 普通成员仅限本群）")
     public AiApiResult<JSONObject> stopSandboxService(@PathVariable String serviceId) {
-        platformPort.getCurrentSession();
+        checkAdminOrServiceGroupMember(serviceId);
         return AiApiResult.success(harnessBridgeClient.stopSandboxService(serviceId));
     }
 
+    @PostMapping("/sandbox/services/{serviceId}/restart")
+    @Operation(summary = "一键重新启动已休眠或已停止的动态沙盒服务（管理员全服 / 普通成员仅限本群）")
+    public AiApiResult<JSONObject> restartSandboxService(@PathVariable String serviceId) {
+        PlatformSession session = platformPort.getCurrentSession();
+        Long gid = checkAdminOrServiceGroupMember(serviceId);
+        JSONObject res = harnessBridgeClient.restartSandboxService(serviceId);
+        if (Boolean.TRUE.equals(res.getBoolean("ok")) && gid != null && platformPort.isUserInGroup(gid, session.getUserId())) {
+            JSONObject svc = res.getJSONObject("service");
+            String name = svc != null ? svc.getString("name") : serviceId;
+            String url = svc != null ? svc.getString("previewUrl") : "";
+            workspaceService.sendGroupSystemTip(gid, session.getUserId(),
+                String.format("▶️ %s 重新启动了本群动态服务「%s」%s",
+                    session.getNickName(), name, url != null && !url.isEmpty() ? "：" + url : ""));
+        }
+        return AiApiResult.success(res);
+    }
+
+    @DeleteMapping("/sandbox/services/{serviceId}")
+    @Operation(summary = "从历史记录中移除已停止动态服务条目（管理员全服 / 普通成员仅限本群）")
+    public AiApiResult<JSONObject> deleteSandboxServiceCatalog(@PathVariable String serviceId) {
+        checkAdminOrServiceGroupMember(serviceId);
+        return AiApiResult.success(harnessBridgeClient.deleteSandboxServiceCatalog(serviceId));
+    }
+
     @GetMapping("/sandbox/services/{serviceId}/logs")
-    @Operation(summary = "查看指定运行中动态沙盒服务的实时输出日志")
+    @Operation(summary = "查看指定运行中动态沙盒服务的实时输出日志（管理员全服 / 普通成员仅限本群）")
     public AiApiResult<JSONObject> getSandboxServiceLogs(@PathVariable String serviceId) {
-        platformPort.getCurrentSession();
+        checkAdminOrServiceGroupMember(serviceId);
         return AiApiResult.success(harnessBridgeClient.getSandboxServiceLogs(serviceId));
     }
 
     @PostMapping("/sandbox/groups/{groupId}/stop-all")
-    @Operation(summary = "停止指定群的全部动态沙盒服务并释放该群热进程")
+    @Operation(summary = "停止指定群的全部动态沙盒服务并释放该群热进程（管理员全服 / 普通成员仅限本群）")
     public AiApiResult<JSONObject> stopGroupSandboxRuntime(@PathVariable Long groupId) {
         PlatformSession session = platformPort.getCurrentSession();
+        checkAdminOrGroupMember(groupId);
         JSONObject res = harnessBridgeClient.stopGroupSandboxRuntime(groupId);
         if (Boolean.TRUE.equals(res.getBoolean("ok")) && platformPort.isUserInGroup(groupId, session.getUserId())) {
             int cnt = res.getIntValue("stoppedServices");
@@ -145,29 +177,141 @@ public class AiBotController {
     }
 
     @DeleteMapping("/sandbox/groups/{groupId}/sandbox-file")
-    @Operation(summary = "删除指定群的单个 HTML 沙盒文件并立即下线外链")
+    @Operation(summary = "删除指定群的单个 HTML 沙盒文件并立即下线外链（管理员全服 / 普通成员仅限本群）")
     public AiApiResult<JSONObject> deleteGroupSandboxFile(
         @PathVariable Long groupId,
         @RequestParam String path
     ) {
-        platformPort.getCurrentSession();
+        checkAdminOrGroupMember(groupId);
         return AiApiResult.success(harnessBridgeClient.deleteGroupSandboxFile(groupId, path));
     }
 
     @PostMapping("/sandbox/groups/{groupId}/clear-sandbox")
-    @Operation(summary = "下线并清空指定群的全部 HTML 沙盒预览文件")
+    @Operation(summary = "下线并清空指定群的全部 HTML 沙盒预览文件（管理员全服 / 普通成员仅限本群）")
     public AiApiResult<JSONObject> clearGroupSandboxHtml(@PathVariable Long groupId) {
-        platformPort.getCurrentSession();
+        checkAdminOrGroupMember(groupId);
         return AiApiResult.success(harnessBridgeClient.clearGroupSandboxHtml(groupId));
     }
 
     @PostMapping("/sandbox/groups/{groupId}/purge")
-    @Operation(summary = "彻底清空废弃群的工作区、HTML 沙盒、热进程、动态服务及公共上下文")
+    @Operation(summary = "彻底清空废弃群的工作区、HTML 沙盒、热进程、动态服务及公共上下文（仅管理员）")
     public AiApiResult<JSONObject> purgeGroupSandboxSpace(@PathVariable Long groupId) {
-        platformPort.getCurrentSession();
+        workspaceService.requireAdmin();
         JSONObject res = harnessBridgeClient.purgeGroupSandboxSpace(groupId);
         sharedContextService.resetSharedContext(groupId);
         return AiApiResult.success(res);
+    }
+
+    // ==================== 管理员专属系统管理控制台 ====================
+
+    @GetMapping("/admin/overview")
+    @Operation(summary = "获取全站注册用户、在线人数、群聊与消息总览统计（仅管理员）")
+    public AiApiResult<PlatformAdminOverview> getAdminOverview() {
+        return AiApiResult.success(workspaceService.getAdminOverview());
+    }
+
+    @GetMapping("/admin/users")
+    @Operation(summary = "获取注册用户列表（含在线状态、角色与封禁态，支持用户名/昵称筛选，仅管理员）")
+    public AiApiResult<List<PlatformAdminUser>> listAdminUsers(
+        @RequestParam(required = false, defaultValue = "") String keyword
+    ) {
+        return AiApiResult.success(workspaceService.listAdminUsers(keyword));
+    }
+
+    @PutMapping("/admin/users/{userId}/admin")
+    @Operation(summary = "授予或取消指定用户的系统管理员权限（仅管理员）")
+    public AiApiResult<Set<Long>> setAdminUserRole(
+        @PathVariable Long userId,
+        @RequestBody JSONObject body
+    ) {
+        boolean makeAdmin = body != null && Boolean.TRUE.equals(body.getBoolean("isAdmin"));
+        return AiApiResult.success(workspaceService.setUserAdminRole(userId, makeAdmin));
+    }
+
+    @PutMapping("/admin/users/{userId}/ban")
+    @Operation(summary = "封禁或解封指定用户账号（封禁时自动强制踢下线，仅管理员）")
+    public AiApiResult<Void> setAdminUserBan(
+        @PathVariable Long userId,
+        @RequestBody JSONObject body
+    ) {
+        boolean banned = body != null && Boolean.TRUE.equals(body.getBoolean("banned"));
+        String reason = body != null ? body.getString("reason") : "";
+        workspaceService.setUserBannedByAdmin(userId, banned, reason);
+        return AiApiResult.success();
+    }
+
+    @GetMapping("/admin/groups")
+    @Operation(summary = "获取全站群聊总览列表（含群主、人类/AI成员数、消息数与状态，仅管理员）")
+    public AiApiResult<List<PlatformAdminGroup>> listAdminGroups() {
+        return AiApiResult.success(workspaceService.listAdminGroups());
+    }
+
+    // ==================== 本机 Bridge 受保护内部事件回调 ====================
+
+    @PostMapping("/internal/sandbox-event")
+    @Operation(summary = "本机 dsh-bridge 自动休眠/回收事件内部回调（仅限 127.0.0.1 + X-Bridge-Token）")
+    public AiApiResult<Map<String, Object>> handleInternalSandboxEvent(
+        HttpServletRequest request,
+        @RequestHeader(value = "X-Bridge-Token", required = false) String bridgeToken,
+        @RequestBody JSONObject body
+    ) {
+        String remoteAddr = request != null ? request.getRemoteAddr() : "";
+        if (!LOOPBACK_ADDRS.contains(remoteAddr)) {
+            throw new AiHostException(403, "仅允许本机回环访问内部回调接口");
+        }
+        if (!harnessBridgeClient.verifyInternalBridgeToken(bridgeToken)) {
+            throw new AiHostException(403, "内部回调凭证校验失败");
+        }
+        String event = body != null ? body.getString("event") : "";
+        Long groupId = body != null ? body.getLong("groupId") : null;
+        if ("auto_sleep".equals(event) && groupId != null && groupId > 0) {
+            PlatformGroup group = platformPort.findGroupById(groupId);
+            if (group != null && !Boolean.TRUE.equals(group.getDissolve())) {
+                String svcName = body.getString("serviceName");
+                String reason = body.getString("reason");
+                String tip = String.format(
+                    "⏸️ 本群动态服务「%s」已自动休眠释放内存（原因：%s）；如需继续使用，可在群右上角「AI 协同 → 工作区 & 沙盒」一键重新启动。",
+                    svcName != null ? svcName : "未命名服务",
+                    reason != null && !reason.isEmpty() ? reason : "空闲超时"
+                );
+                workspaceService.sendGroupSystemTip(groupId, 0L, tip);
+                return AiApiResult.success(Map.of("notified", true, "groupId", groupId));
+            }
+        }
+        return AiApiResult.success(Map.of("notified", false));
+    }
+
+    private void checkAdminOrGroupMember(Long groupId) {
+        if (workspaceService.isCurrentUserAdmin()) {
+            return;
+        }
+        PlatformSession session = platformPort.getCurrentSession();
+        workspaceService.checkUserInGroup(groupId, session.getUserId());
+    }
+
+    private Long checkAdminOrServiceGroupMember(String serviceId) {
+        Long gid = extractGroupIdFromServiceId(serviceId);
+        if (workspaceService.isCurrentUserAdmin()) {
+            return gid;
+        }
+        if (gid == null) {
+            throw new AiHostException(403, "仅系统管理员可操作该动态服务");
+        }
+        PlatformSession session = platformPort.getCurrentSession();
+        workspaceService.checkUserInGroup(gid, session.getUserId());
+        return gid;
+    }
+
+    private Long extractGroupIdFromServiceId(String serviceId) {
+        if (serviceId == null) return null;
+        Matcher m = SERVICE_ID_GROUP_PATTERN.matcher(serviceId.trim());
+        if (m.find()) {
+            try {
+                return Long.parseLong(m.group(1));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
     }
 
     private void enrichGroupMeta(JSONArray arr) {
@@ -253,27 +397,31 @@ public class AiBotController {
     }
 
     @PostMapping("/providers")
-    @Operation(summary = "新增自定义大模型服务商并自动生成专属直连 AI")
+    @Operation(summary = "新增自定义大模型服务商并自动生成专属直连 AI（仅管理员）")
     public AiApiResult<AiProviderVO> createProvider(@RequestBody AiProviderSaveDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(workspaceService.createProvider(dto));
     }
 
     @PutMapping("/providers/{id}")
-    @Operation(summary = "更新指定服务商配置（启用后自动激活专属直连 AI 进群）")
+    @Operation(summary = "更新指定服务商配置（启用后自动激活专属直连 AI 进群，仅管理员）")
     public AiApiResult<AiProviderVO> updateProvider(@PathVariable Long id, @RequestBody AiProviderSaveDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(workspaceService.updateProvider(id, dto));
     }
 
     @DeleteMapping("/providers/{id}")
-    @Operation(summary = "删除自定义服务商")
+    @Operation(summary = "删除自定义服务商（仅管理员）")
     public AiApiResult<Void> deleteProvider(@PathVariable Long id) {
+        workspaceService.requireAdmin();
         workspaceService.deleteProvider(id);
         return AiApiResult.success();
     }
 
     @PostMapping("/providers/{id}/test")
-    @Operation(summary = "独立测试指定服务商真实 API 连通性并记录结果")
+    @Operation(summary = "独立测试指定服务商真实 API 连通性并记录结果（仅管理员）")
     public AiApiResult<AiConfigTestVO> testProvider(@PathVariable Long id, @RequestBody(required = false) AiProviderSaveDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(llmClient.testProviderConnection(id, dto));
     }
 
@@ -286,8 +434,9 @@ public class AiBotController {
     }
 
     @PutMapping("/bots/{id}")
-    @Operation(summary = "编辑指定 AI 机器人配置、绑定服务商与系统提示词")
+    @Operation(summary = "编辑指定 AI 机器人配置、绑定服务商与系统提示词（仅管理员）")
     public AiApiResult<AiBotVO> updateBot(@PathVariable Long id, @RequestBody AiBotUpdateDTO dto) {
+        workspaceService.requireAdmin();
         return AiApiResult.success(workspaceService.updateBot(id, dto));
     }
 
@@ -361,11 +510,15 @@ public class AiBotController {
     }
 
     @PostMapping("/knowledge")
-    @Operation(summary = "新增知识库条目")
+    @Operation(summary = "新增知识库条目（全局知识库仅管理员，群知识库本群成员可用）")
     public AiApiResult<AiKnowledge> addKnowledge(@RequestBody AiKnowledgeDTO dto) {
         PlatformSession session = platformPort.getCurrentSession();
         if (dto.getGroupId() != null && dto.getGroupId() > 0) {
-            workspaceService.checkUserInGroup(dto.getGroupId(), session.getUserId());
+            if (!workspaceService.isCurrentUserAdmin()) {
+                workspaceService.checkUserInGroup(dto.getGroupId(), session.getUserId());
+            }
+        } else {
+            workspaceService.requireAdmin();
         }
         return AiApiResult.success(workspaceService.addKnowledge(dto, session.getNickName()));
     }

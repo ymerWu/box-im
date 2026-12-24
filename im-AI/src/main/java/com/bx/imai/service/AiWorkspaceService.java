@@ -92,10 +92,139 @@ public class AiWorkspaceService {
             cfg.setTemperature(0.4);
             cfg.setContextWindow(20);
             cfg.setAutoJoinNewGroup(true);
+            cfg.setAdminUserIds("");
             cfg.setUpdatedTime(new Date());
             aiConfigMapper.insert(cfg);
         }
         return cfg;
+    }
+
+    // ==================== 系统管理员身份与管理端服务 ====================
+
+    public Set<Long> getAdminUserIds() {
+        AiConfig cfg = getRawConfig();
+        Set<Long> result = new LinkedHashSet<>();
+        String raw = cfg.getAdminUserIds();
+        if (StrUtil.isNotBlank(raw)) {
+            for (String part : raw.split(",")) {
+                String trimmed = part.trim();
+                if (trimmed.isEmpty()) continue;
+                try {
+                    result.add(Long.parseLong(trimmed));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        // 新环境兜底：若首次注册用户晚于应用启动，首次访问时自动将 wxm 或最早注册的人类用户设为初始管理员
+        if (result.isEmpty()) {
+            PlatformUser fallback = platformPort.findUserByUserName("wxm");
+            if (fallback == null) {
+                fallback = platformPort.findFirstHumanUser();
+            }
+            if (fallback != null && fallback.getId() != null) {
+                result.add(fallback.getId());
+                cfg.setAdminUserIds(String.valueOf(fallback.getId()));
+                cfg.setUpdatedTime(new Date());
+                aiConfigMapper.updateById(cfg);
+            }
+        }
+        return result;
+    }
+
+    public boolean isAdminUser(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        return getAdminUserIds().contains(userId);
+    }
+
+    public boolean isCurrentUserAdmin() {
+        PlatformSession session = platformPort.getCurrentSession();
+        return session != null && isAdminUser(session.getUserId());
+    }
+
+    public void requireAdmin() {
+        if (!isCurrentUserAdmin()) {
+            throw new AiHostException(403, "仅系统管理员可执行此操作");
+        }
+    }
+
+    public PlatformAdminOverview getAdminOverview() {
+        requireAdmin();
+        return platformPort.getPlatformAdminOverview();
+    }
+
+    public List<PlatformAdminUser> listAdminUsers(String keyword) {
+        requireAdmin();
+        Set<Long> admins = getAdminUserIds();
+        List<PlatformAdminUser> users = platformPort.listAllHumanUsers(keyword);
+        for (PlatformAdminUser u : users) {
+            u.setIsAdmin(admins.contains(u.getId()));
+        }
+        return users;
+    }
+
+    public List<PlatformAdminGroup> listAdminGroups() {
+        requireAdmin();
+        return platformPort.listAllGroupsForAdmin();
+    }
+
+    public Set<Long> setUserAdminRole(Long targetUserId, boolean makeAdmin) {
+        requireAdmin();
+        PlatformSession session = platformPort.getCurrentSession();
+        if (targetUserId == null || targetUserId <= 0) {
+            throw new AiHostException("目标用户 ID 无效");
+        }
+        if (isBotUserId(targetUserId)) {
+            throw new AiHostException("不能将 AI 机器人设为系统管理员");
+        }
+        PlatformUser target = platformPort.findUserById(targetUserId);
+        if (target == null) {
+            throw new AiHostException("目标用户不存在");
+        }
+        Set<Long> admins = new LinkedHashSet<>(getAdminUserIds());
+        if (makeAdmin) {
+            admins.add(targetUserId);
+        } else {
+            if (Objects.equals(session.getUserId(), targetUserId)) {
+                throw new AiHostException("为防止误锁管理端，不能取消自己的管理员权限");
+            }
+            if (admins.size() <= 1 && admins.contains(targetUserId)) {
+                throw new AiHostException("系统至少需要保留一名管理员");
+            }
+            admins.remove(targetUserId);
+        }
+        AiConfig cfg = getRawConfig();
+        String joined = admins.stream().map(String::valueOf).collect(Collectors.joining(","));
+        cfg.setAdminUserIds(joined);
+        cfg.setUpdatedTime(new Date());
+        aiConfigMapper.updateById(cfg);
+        log.info("管理员 {}({}) 修改用户 {}({}) 管理员权限为 {}",
+            session.getNickName(), session.getUserId(), target.getNickName(), targetUserId, makeAdmin);
+        return admins;
+    }
+
+    public void setUserBannedByAdmin(Long targetUserId, boolean banned, String reason) {
+        requireAdmin();
+        PlatformSession session = platformPort.getCurrentSession();
+        if (targetUserId == null || targetUserId <= 0) {
+            throw new AiHostException("目标用户 ID 无效");
+        }
+        if (Objects.equals(session.getUserId(), targetUserId)) {
+            throw new AiHostException("不能封禁当前登录的管理员账号");
+        }
+        if (isBotUserId(targetUserId)) {
+            throw new AiHostException("AI 机器人账号请在 AI 助手配置中停用，不支持封禁");
+        }
+        if (banned && isAdminUser(targetUserId)) {
+            throw new AiHostException("请先取消该用户的管理员权限，再执行封禁操作");
+        }
+        String finalReason = banned
+            ? StrUtil.blankToDefault(StrUtil.trim(reason), "违反系统使用规范")
+            : "";
+        platformPort.setUserBanned(targetUserId, banned, finalReason);
+        log.info("管理员 {}({}) {} 用户 {}，原因={}",
+            session.getNickName(), session.getUserId(), banned ? "封禁" : "解封", targetUserId, finalReason);
     }
 
     public boolean isProviderReady(AiProvider p) {
@@ -220,19 +349,21 @@ public class AiWorkspaceService {
     public AiConfigVO getPublicConfig() {
         AiConfig cfg = getRawConfig();
         AiProvider def = getDefaultReadyProvider();
+        boolean isAdmin = isCurrentUserAdmin();
         AiConfigVO vo = new AiConfigVO();
+        vo.setIsAdmin(isAdmin);
         vo.setMode(cfg.getMode());
         vo.setEffectiveMode(def != null && !"mock".equalsIgnoreCase(cfg.getMode()) ? "llm" : "mock");
-        vo.setBaseUrl(def != null ? def.getBaseUrl() : cfg.getBaseUrl());
+        vo.setBaseUrl(isAdmin ? (def != null ? def.getBaseUrl() : cfg.getBaseUrl()) : "");
         vo.setHasApiKey(def != null ? StrUtil.isNotBlank(def.getApiKey()) : StrUtil.isNotBlank(cfg.getApiKey()));
-        vo.setApiKeyMasked(maskKey(def != null ? def.getApiKey() : cfg.getApiKey()));
+        vo.setApiKeyMasked(isAdmin ? maskKey(def != null ? def.getApiKey() : cfg.getApiKey()) : "");
         vo.setModel(def != null ? (def.getName() + " · " + def.getModel()) : cfg.getModel());
         vo.setTemperature(cfg.getTemperature());
         vo.setContextWindow(cfg.getContextWindow());
         vo.setAutoJoinNewGroup(Boolean.TRUE.equals(cfg.getAutoJoinNewGroup()));
         vo.setDefaultDriverType(normalizeDriverType(cfg.getDefaultDriverType(), "harness"));
-        vo.setHarnessBridgeUrl(StrUtil.blankToDefault(cfg.getHarnessBridgeUrl(), "http://127.0.0.1:8899"));
-        vo.setHasHarnessBridgeToken(StrUtil.isNotBlank(cfg.getHarnessBridgeToken()));
+        vo.setHarnessBridgeUrl(isAdmin ? StrUtil.blankToDefault(cfg.getHarnessBridgeUrl(), "http://127.0.0.1:8899") : "");
+        vo.setHasHarnessBridgeToken(isAdmin && StrUtil.isNotBlank(cfg.getHarnessBridgeToken()));
         return vo;
     }
 
@@ -285,13 +416,21 @@ public class AiWorkspaceService {
     }
 
     public List<AiProviderVO> listProviders() {
+        boolean isAdmin = isCurrentUserAdmin();
         List<AiProvider> providers = listAllProviderEntities();
         Map<String, AiBot> botByProviderCode = listAllBotEntities().stream()
             .filter(b -> "provider".equalsIgnoreCase(b.getBotType()))
             .collect(Collectors.toMap(AiBot::getProviderCode, b -> b, (a, b) -> a));
 
         return providers.stream()
-            .map(p -> toProviderVO(p, botByProviderCode.get(p.getCode())))
+            .map(p -> {
+                AiProviderVO vo = toProviderVO(p, botByProviderCode.get(p.getCode()));
+                if (!isAdmin) {
+                    vo.setApiKeyMasked("");
+                    vo.setBaseUrl("");
+                }
+                return vo;
+            })
             .collect(Collectors.toList());
     }
 
@@ -884,6 +1023,16 @@ public class AiWorkspaceService {
     }
 
     public void deleteKnowledge(Long id) {
+        AiKnowledge kb = aiKnowledgeMapper.selectById(id);
+        if (kb == null) {
+            return;
+        }
+        if (kb.getGroupId() == null || kb.getGroupId() <= 0) {
+            requireAdmin();
+        } else if (!isCurrentUserAdmin()) {
+            PlatformSession session = platformPort.getCurrentSession();
+            checkUserInGroup(kb.getGroupId(), session.getUserId());
+        }
         aiKnowledgeMapper.deleteById(id);
     }
 

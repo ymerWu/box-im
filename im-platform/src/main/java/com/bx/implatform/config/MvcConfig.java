@@ -22,8 +22,10 @@ public class MvcConfig implements WebMvcConfigurer {
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(xssInterceptor).addPathPatterns("/**").excludePathPatterns("/error");
+        java.util.List<String> excludes = new java.util.ArrayList<>(authInterceptorProperties.getExcludePaths());
+        excludes.add("/ai/internal/**");
         registry.addInterceptor(authInterceptor).addPathPatterns("/**")
-            .excludePathPatterns(authInterceptorProperties.getExcludePaths().toArray(new String[0]));
+            .excludePathPatterns(excludes.toArray(new String[0]));
     }
 
     @Bean

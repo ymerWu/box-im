@@ -244,8 +244,34 @@
                 </div>
               </div>
             </div>
-            <div v-else-if="!groupWarmWorker" class="empty-inline">
+            <div v-else-if="!groupWarmWorker && !groupStoppedServices.length" class="empty-inline">
               本群当前无运行中的动态服务或常驻进程（0 占用）。群内发 <code>/sandbox stop</code> 可随时关闭本群所有服务，全局管理请前往「设置 → AI 助手配置」。
+            </div>
+
+            <div v-if="groupStoppedServices.length" class="stopped-sub-block">
+              <div class="stopped-sub-label">⏸️ 已休眠 / 已停止服务（支持一键重新启动）</div>
+              <div class="file-list" style="margin-top: 6px">
+                <div v-for="sv in groupStoppedServices" :key="sv.id" class="file-row stopped-svc">
+                  <div class="file-info">
+                    <div class="file-name">{{ sv.name }} <span class="svc-stopped-tag">已休眠</span></div>
+                    <div class="file-meta">
+                      <span v-if="sv.lastStoppedReason">{{ sv.lastStoppedReason }} · </span>
+                      <code>{{ sv.command }}</code>
+                    </div>
+                  </div>
+                  <div class="row-btns">
+                    <el-button
+                      size="small"
+                      type="success"
+                      plain
+                      :loading="restartingServiceId === sv.id"
+                      @click="onRestartOneService(sv)">
+                      一键重启
+                    </el-button>
+                    <el-button link type="danger" size="small" @click="onRemoveStoppedService(sv)">移除</el-button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -489,6 +515,7 @@ import {
   compactGroupAiSharedContext,
   createGroupAiTask,
   deleteAiKnowledge,
+  deleteAiSandboxService,
   deleteAiTask,
   deleteGroupAiSandboxFile,
   getAiConfig,
@@ -499,6 +526,7 @@ import {
   listAiKnowledge,
   listGroupAiTasks,
   resetGroupAiSharedContext,
+  restartAiSandboxService,
   stopAiSandboxService,
   stopGroupAiRun,
   stopGroupAiSandboxRuntime,
@@ -512,6 +540,7 @@ import type {
   AiGroupWorkspaceVO,
   AiKnowledgeVO,
   AiSandboxServiceVO,
+  AiSandboxStoppedServiceVO,
   AiSandboxWarmWorkerVO,
   AiSharedContextEntryVO,
   AiSharedContextPanelVO,
@@ -554,10 +583,12 @@ const workspace = ref<AiGroupWorkspaceVO | null>(null);
 const workspaceFiles = ref<AiWorkspaceFileVO[]>([]);
 const sandboxFiles = ref<AiWorkspaceFileVO[]>([]);
 const groupServices = ref<AiSandboxServiceVO[]>([]);
+const groupStoppedServices = ref<AiSandboxStoppedServiceVO[]>([]);
 const groupWarmWorker = ref<AiSandboxWarmWorkerVO | null>(null);
 const loadingWorkspace = ref(false);
 const savingWorkspace = ref(false);
 const stoppingGroupRuntime = ref(false);
+const restartingServiceId = ref('');
 
 const wsForm = reactive({
   harnessEnabled: true,
@@ -657,6 +688,7 @@ const loadWorkspaceDetail = async () => {
     workspaceFiles.value = detail.workspaceFiles || [];
     sandboxFiles.value = detail.sandboxFiles || [];
     groupServices.value = detail.services || [];
+    groupStoppedServices.value = detail.stoppedServices || [];
     groupWarmWorker.value = detail.warmWorker || null;
     syncWsForm(detail.workspace);
   } finally {
@@ -696,6 +728,7 @@ const loadAll = async () => {
     workspaceFiles.value = wsDetail.workspaceFiles || [];
     sandboxFiles.value = wsDetail.sandboxFiles || [];
     groupServices.value = wsDetail.services || [];
+    groupStoppedServices.value = wsDetail.stoppedServices || [];
     groupWarmWorker.value = wsDetail.warmWorker || null;
     syncWsForm(wsDetail.workspace);
     sharedContext.value = ctxData;
@@ -799,6 +832,27 @@ const onStopAiRun = async () => {
 const onStopOneService = async (sv: AiSandboxServiceVO) => {
   await stopAiSandboxService(sv.id);
   ElMessage.success(`已停止动态服务「${sv.name}」`);
+  await loadWorkspaceDetail();
+};
+
+const onRestartOneService = async (sv: AiSandboxStoppedServiceVO) => {
+  restartingServiceId.value = sv.id;
+  try {
+    const res = await restartAiSandboxService(sv.id);
+    if (res.ok && res.service) {
+      ElMessage.success(`已重新启动动态服务「${sv.name}」（:${res.service.port}）`);
+    } else {
+      ElMessage.error(`重启失败：${res.error || '请让 AI 重新启动'}`);
+    }
+    await loadWorkspaceDetail();
+  } finally {
+    restartingServiceId.value = '';
+  }
+};
+
+const onRemoveStoppedService = async (sv: AiSandboxStoppedServiceVO) => {
+  await deleteAiSandboxService(sv.id);
+  ElMessage.success(`已移除「${sv.name}」的历史记录`);
   await loadWorkspaceDetail();
 };
 
@@ -1353,6 +1407,33 @@ defineExpose({ open });
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+  }
+
+  .stopped-sub-block {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed #e5e7eb;
+  }
+
+  .stopped-sub-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: #6b7280;
+  }
+
+  .file-row.stopped-svc {
+    background: #f8fafc;
+    border-color: #e2e8f0;
+  }
+
+  .svc-stopped-tag {
+    margin-left: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: #64748b;
+    background: #e2e8f0;
+    padding: 1px 6px;
+    border-radius: 4px;
   }
 }
 </style>
